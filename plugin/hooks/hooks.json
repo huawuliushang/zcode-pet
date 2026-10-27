@@ -1,0 +1,88 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "cmd.exe",
+            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "timeoutMs": 2500
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "cmd.exe",
+            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "timeoutMs": 2500
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "cmd.exe",
+            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "timeoutMs": 2500
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "cmd.exe",
+            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "timeoutMs": 2500
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "cmd.exe",
+            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "timeoutMs": 2500
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "cmd.exe",
+            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "timeoutMs": 2500
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "cmd.exe",
+            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "timeoutMs": 2500
+          }
+        ]
+      }
+    ]
+  }
+}

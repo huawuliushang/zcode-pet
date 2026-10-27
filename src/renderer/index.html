@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' pet:; script-src 'self'; style-src 'self' 'unsafe-inline'; media-src pet:; font-src pet:;"
+    />
+    <title>ZCode 桌宠</title>
+    <style>
+      /* 气泡字体：走 pet:// 协议从 assets 目录加载 */
+      @font-face {
+        font-family: 'ShangshouSoftCandy';
+        src: url('pet://assets/上首软糖体.ttf') format('truetype');
+        font-display: swap;
+        font-weight: 400;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        font-family: 'ShangshouSoftCandy', 'Yuanti SC', 'YouYuan', '幼圆', 'Microsoft YaHei', sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #root {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+
+      /* 宠物舞台：视频盒。位置由 JS 逐帧写 left/top（主进程据此移动窗口）。 */
+      .pet-stage {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: var(--pet-size, 462px);
+        height: calc(var(--pet-size, 462px) * 9 / 16);
+        pointer-events: none;
+      }
+
+      /*
+       * 视频容器：朝向镜像（scaleX(-1)）贴在这一层，命中区和气泡不跟着翻。
+       * 动画用两个 <video> 叠放（A/B 双缓冲）：切换动画时新动画先在隐藏的那一层起播，
+       * 起播成功再淡入、旧的一层淡出。这样换动作不会闪黑帧。
+       */
+      .pet-videobox {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+      }
+      video.pet-video {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.18s ease;
+      }
+      video.pet-video.is-front {
+        opacity: 1;
+      }
+
+      /* 命中区：只有这块能接收鼠标事件，其余透明像素穿透到下层应用。 */
+      .pet-hit {
+        position: absolute;
+        pointer-events: auto;
+        cursor: grab;
+        z-index: 1;
+      }
+      .pet-hit.dragging {
+        cursor: grabbing;
+      }
+
+      /* 气泡：跟在宠物头顶。宽度取 max-content 再由 max-width 收口。
+         挂在 .pet-stage 内部，所以定位基准是舞台（=宠物本体），天然对齐。 */
+      .pet-bubble {
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        bottom: calc(100% - var(--pet-size, 462px) * 0.108);
+        width: max-content;
+        box-sizing: content-box;
+        min-width: calc(var(--f) * 5.7143);
+        max-width: min(calc(var(--f) * 16), 100%);
+        padding: calc(var(--f) * 0.4835) calc(var(--f) * 0.6593);
+        border-radius: calc(var(--f) * 0.7692);
+        background: rgba(255, 255, 255, 0.94);
+        color: #2b2b2b;
+        font-size: var(--f);
+        line-height: 1.6;
+        z-index: 3;
+        pointer-events: none;
+        box-shadow:
+          0 calc(var(--f) * 0.1978) calc(var(--f) * 0.7692) rgba(0, 0, 0, 0.14),
+          0 1px 3px rgba(0, 0, 0, 0.08);
+        opacity: 0;
+        transition: opacity 0.25s ease;
+        white-space: normal;
+        overflow-wrap: break-word;
+      }
+      .pet-bubble::after {
+        content: '';
+        position: absolute;
+        left: 50%;
+        bottom: calc(var(--f) * -0.3736);
+        transform: translateX(-50%);
+        border: calc(var(--f) * 0.3736) solid transparent;
+        border-top-color: rgba(255, 255, 255, 0.94);
+        border-bottom: none;
+      }
+      .pet-bubble.is-on {
+        opacity: 1;
+      }
+      /* 状态气泡的着色：等待批准=橙，出错=红，搞定=绿 */
+      .pet-bubble.is-waiting {
+        background: rgba(255, 243, 224, 0.96);
+      }
+      .pet-bubble.is-waiting::after {
+        border-top-color: rgba(255, 243, 224, 0.96);
+      }
+      .pet-bubble.is-error {
+        background: rgba(255, 235, 232, 0.96);
+      }
+      .pet-bubble.is-error::after {
+        border-top-color: rgba(255, 235, 232, 0.96);
+      }
+      .pet-bubble.is-done {
+        background: rgba(235, 250, 238, 0.96);
+      }
+      .pet-bubble.is-done::after {
+        border-top-color: rgba(235, 250, 238, 0.96);
+      }
+
+      /* 右键菜单 */
+      .pet-menu {
+        position: fixed;
+        z-index: 10;
+        min-width: 148px;
+        padding: 4px;
+        border-radius: 10px;
+        background: rgba(252, 252, 252, 0.98);
+        box-shadow: 0 6px 22px rgba(0, 0, 0, 0.2);
+        font-size: 13px;
+        color: #2b2b2b;
+        display: none;
+        user-select: none;
+        /* 菜单比屏幕可视区高时内部滚动：maxHeight 由 openMenu 按「窗口 ∩ 工作区」设置 */
+        overflow-y: auto;
+        scrollbar-width: thin;
+      }
+      .pet-menu.is-open {
+        display: block;
+      }
+      .pet-menu button {
+        display: block;
+        width: 100%;
+        padding: 7px 12px;
+        border: none;
+        border-radius: 7px;
+        background: transparent;
+        text-align: left;
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+      }
+      .pet-menu button:hover {
+        background: rgba(0, 0, 0, 0.07);
+      }
+      .pet-menu hr {
+        margin: 4px 6px;
+        border: none;
+        border-top: 1px solid rgba(0, 0, 0, 0.1);
+      }
+      /* 「换个动作」选择页：动作多，两列网格防止菜单长得离谱 */
+      .pet-menu .pet-menu-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(104px, 1fr));
+        gap: 2px;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        video.pet-video {
+          transition: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="menu" class="pet-menu"></div>
+    <script src="./renderer.js"></script>
+  </body>
+</html>

@@ -1,0 +1,36 @@
+{
+  "name": "zcode-pet",
+  "version": "0.1.0",
+  "description": "ZCode 桌面宠物 —— GLM 女仆盯着 ZCode 干活：你在敲字她在想，工具要批准她举手，一轮结束她撒欢。",
+  "type": "module",
+  "main": "lib/main.js",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:plugin": "npm run build && node scripts/build-plugin.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "port:glm": "node scripts/port-glm-assets.mjs",
+    "start": "npm run build && electron .",
+    "postinstall": "node scripts/brand-electron.mjs --dist",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test src/shared/*.test.ts",
+    "check:assets": "node --experimental-strip-types scripts/check-assets.mjs",
+    "clean:cache": "node --experimental-strip-types scripts/clean-plugin-cache.mjs",
+    "install:zcode": "node scripts/install-plugin.mjs",
+    "uninstall:zcode": "node scripts/install-plugin.mjs --uninstall",
+    "verify": "npm run typecheck && npm test && npm run check:assets && npm run build",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "^45.0.0",
+    "esbuild": "^0.25.0",
+    "prettier": "^3.9.6",
+    "rcedit": "^5.0.1",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "license": "MIT"
+}

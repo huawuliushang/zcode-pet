@@ -1,0 +1,23 @@
+# CI：typecheck + 单测 + 素材校验 + 构建 + 格式检查。
+#
+# 素材说明：webm 动画随私库入库（自用特例），CI 镜像里 check-assets 走严格校验；
+# 若将来转公开清掉素材，check-assets 会自动降级为提示（见 scripts/check-assets.mjs），
+# CI 依然可跑——完整 verify 在两种形态下都不红。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npm run verify
+      - run: npm run format:check

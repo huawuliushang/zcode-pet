@@ -1,0 +1,6 @@
+# assets 整目录不进 prettier：config.default.jsonc 是手写 JSONC（带注释），
+# prettier 的 trailingComma:"all" 会给它加尾逗号 → 严格 JSON.parse 拒绝
+# （dsh-pet 同款处理）。webm/ttf/图片本来也不是 prettier 的菜。
+assets
+lib
+node_modules
