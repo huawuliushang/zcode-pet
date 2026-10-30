@@ -40,8 +40,10 @@ const STAMP_FILE = '.zcode-pet-brand';
 /**
  * 补丁代次：改过「补什么」就 +1，旧 stamp（旧代次）会触发一次重补。
  * v2 = 版本字符串 + 图标资源（v1 时代只补了版本字符串）。
+ * v3 = 图标源换成 Q 版大头像（port-glm-assets.mjs 从 idle.webm 抽帧），
+ *      旧代次补进去的是全身立绘裁方——必须重补一次 exe 资源才跟得上。
  */
-const STAMP_MARKER = '2';
+const STAMP_MARKER = '3';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 

@@ -155,29 +155,64 @@ function main() {
     console.log(`✓ ${dir} → assets/webm/${name}.webm`);
   }
 
-  // 托盘/exe 图标：group-thumbnails/glm.png 裁方缩到 256px（托盘与 brand-electron 共用，
-  // Windows 彩色小图标的尺寸上限）。源图缺失只警告不 fail——动画才是硬依赖，图标有内置回落。
+  // 托盘/exe 图标：Q 版大头像——从本脚本前面刚转码好的 assets/webm/idle.webm 抽首帧，
+  // 裁头部方框缩到 256px（托盘与 brand-electron 共用，Windows 彩色小图标的尺寸上限）。
+  // 弃用「group-thumbnails 裁方」旧方案的原因：立绘是长条全身图，裁方后只剩躯干中段，
+  // 缩到 16px 认不出是人；Q 版帧脸大居中，小尺寸下依然可辨。解码必须显式 -c:v libvpx-vp9
+  // （原生 vp9 解码器不带 alpha，背景会被烤成实色）。idle.webm 缺失（上游动画失败）时
+  // 回落旧缩略图方案；两者皆缺只警告不 fail——动画才是硬依赖，图标有内置占位。
   const thumb = join(aiBuddyAssets, 'group-thumbnails', 'glm.png');
+  const idleWebm = join(repoRoot, 'assets', 'webm', 'idle.webm');
   const logoDst = join(repoRoot, 'assets', 'logo-glm.png');
-  if (existsSync(thumb)) {
-    const r = spawnSync(
-      ffmpeg,
-      [
-        '-v',
-        'error',
-        '-y',
-        '-i',
-        thumb,
-        '-vf',
-        'scale=256:256:force_original_aspect_ratio=increase,crop=256:256',
-        logoDst,
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', shell: false },
-    );
-    if (r.status === 0) console.log('✓ group-thumbnails/glm.png → assets/logo-glm.png');
-    else console.error(`✗ 图标生成失败（跳过，托盘用占位图标）：${r.stderr ?? ''}`.trim());
+  // 取景按 idle.webm 的 640×360 画布钉死（先 scale 归一化再 crop，上游改分辨率也不跑偏）：
+  // 方框 224px、左上角 (213,46)——双耳完整入框、下巴到腰腹收底，即设置页/托盘看到的构图。
+  const logoSources = existsSync(idleWebm)
+    ? [
+        {
+          label: 'assets/webm/idle.webm 首帧（Q 版大头像）',
+          args: [
+            '-v',
+            'error',
+            '-y',
+            '-c:v',
+            'libvpx-vp9',
+            '-i',
+            idleWebm,
+            '-frames:v',
+            '1',
+            '-vf',
+            'scale=640:360,crop=224:224:213:46,scale=256:256:flags=lanczos',
+            logoDst,
+          ],
+        },
+      ]
+    : existsSync(thumb)
+      ? [
+          {
+            label: 'group-thumbnails/glm.png（回落：全身立绘裁方）',
+            args: [
+              '-v',
+              'error',
+              '-y',
+              '-i',
+              thumb,
+              '-vf',
+              'scale=256:256:force_original_aspect_ratio=increase,crop=256:256',
+              logoDst,
+            ],
+          },
+        ]
+      : [];
+  if (logoSources.length === 0) {
+    console.warn('⚠ 缺 assets/webm/idle.webm 与 group-thumbnails/glm.png，跳过图标生成（托盘用占位图标）');
   } else {
-    console.warn('⚠ 发行包缺 group-thumbnails/glm.png，跳过图标生成（托盘用占位图标）');
+    const r = spawnSync(ffmpeg, logoSources[0].args, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      encoding: 'utf8',
+      shell: false,
+    });
+    if (r.status === 0) console.log(`✓ ${logoSources[0].label} → assets/logo-glm.png`);
+    else console.error(`✗ 图标生成失败（跳过，托盘用占位图标）：${r.stderr ?? ''}`.trim());
   }
 
   console.log(`\n完成 ${ok}/${SOURCES.length}`);
