@@ -52,11 +52,6 @@ export class UserAssets {
     this.builtinDir = builtinDir;
   }
 
-  /** 散装动作目录（设置页「打开素材文件夹」用）。 */
-  get looseAnimationDir(): string {
-    return this.looseDir;
-  }
-
   /** 最近一次扫描的可点播用户动画名（托盘/右键「换个动作」目录的数据源之一）。 */
   get userAnims(): string[] {
     return this.anims;
@@ -113,7 +108,7 @@ export class UserAssets {
     return roots;
   }
 
-  /** 确保散装目录存在并返回路径（设置页「打开素材文件夹」：首次点开顺手建好）。 */
+  /** 确保散装目录存在并返回路径（导入散装动画的落点，导入时顺手建好）。 */
   ensureLooseDir(): string {
     try {
       mkdirSync(this.looseDir, { recursive: true });
