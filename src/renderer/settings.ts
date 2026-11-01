@@ -83,6 +83,7 @@ function fillForm(data: SettingsData): void {
   numInput('marginX').value = String(c.pet.position.marginX);
   numInput('marginY').value = String(c.pet.position.marginY);
   boolInput('persistPosition').checked = c.pet.persistPosition;
+  boolInput('tokenSpeedEnabled').checked = c.tokenSpeed.enabled;
 
   const p = c.physics;
   numInput('gravity').value = String(p.gravity);
@@ -137,6 +138,9 @@ function collectPatch(): Record<string, unknown> {
         marginY: Number(numInput('marginY').value),
       },
       persistPosition: boolInput('persistPosition').checked,
+    },
+    tokenSpeed: {
+      enabled: boolInput('tokenSpeedEnabled').checked,
     },
     physics: {
       gravity: Number(numInput('gravity').value),
@@ -300,11 +304,6 @@ $('reset').addEventListener('click', () => {
 
 $('reveal').addEventListener('click', () => {
   void window.petBridge.revealConfig();
-});
-
-// 素材文件夹（首次点开由主进程创建）：散装 webm 往这里丢，重载配置后进点播菜单
-$('animFolder').addEventListener('click', () => {
-  void window.petBridge.openAnimFolder();
 });
 
 // ---------- 动画与形象（5.4） ----------

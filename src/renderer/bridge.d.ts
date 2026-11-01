@@ -8,6 +8,7 @@
  */
 import type { PetConfig, PetFacing, PetState } from '../shared/config.ts';
 import type { AssetsInventory } from '../shared/user-assets.ts';
+import type { TokenSpeedSample } from '../shared/token-speed.ts';
 import type { DesktopGeometry, ZCodeHookEvent } from '../shared/types.ts';
 
 /** 设置页拉取的信息（settings:get 的返回）。 */
@@ -36,6 +37,7 @@ declare global {
       openSettings(): void;
       onTrayAction(cb: (action: string, anim?: string) => void): void;
       onZcodeEvent(cb: (event: ZCodeHookEvent, payload: Record<string, unknown>) => void): void;
+      onTokenSpeed(cb: (sample: TokenSpeedSample) => void): void;
       onConfigChanged(cb: (config: PetConfig) => void): void;
       onDisplays(cb: (geo: unknown) => void): void;
       reportStatus(snapshot: Record<string, unknown>): void;
@@ -48,7 +50,6 @@ declare global {
       saveSettings(patch: unknown): Promise<SettingsResult>;
       resetSettings(): Promise<{ ok: boolean }>;
       revealConfig(): Promise<{ ok: boolean }>;
-      openAnimFolder(): Promise<{ ok: boolean }>;
       listAssets(): Promise<AssetsInventory>;
       importAnims(): Promise<{ ok: true; imported: number; replaced: number; skipped: number }>;
       importPack(): Promise<

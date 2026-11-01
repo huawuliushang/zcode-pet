@@ -72,6 +72,10 @@ contextBridge.exposeInMainWorld('petBridge', {
   onZcodeEvent(cb) {
     ipcRenderer.on('pet:zcode-event', (_e, payload) => cb(payload.event, payload.payload));
   },
+  /** 订阅 tokens 速度样本（live = 工作中单次生成速度，final = 收工定格的轮汇总）。 */
+  onTokenSpeed(cb) {
+    ipcRenderer.on('pet:token-speed', (_e, sample) => cb(sample));
+  },
   /** 订阅配置更新（设置页保存/恢复默认/托盘重载后全量推送）。 */
   onConfigChanged(cb) {
     ipcRenderer.on('pet:reload', (_e, config) => cb(config));
@@ -116,10 +120,6 @@ contextBridge.exposeInMainWorld('petBridge', {
   /** 打开配置文件所在位置。 */
   revealConfig() {
     return ipcRenderer.invoke('settings:reveal');
-  },
-  /** 打开用户素材目录（不存在则先创建；散装 webm 往这里丢）。 */
-  openAnimFolder() {
-    return ipcRenderer.invoke('settings:open-anim-folder');
   },
   // ---------- 设置页「动画与形象」 ----------
   /** 拉动画清单与套件列表（当前形象下拉 + 动作网格的数据源）。 */

@@ -612,7 +612,6 @@
       <div class="spacer"></div>
       <div class="nav-foot">
         <button id="reveal">📂 打开配置文件夹</button>
-        <button id="animFolder" style="margin-top: 6px">🎬 打开素材文件夹</button>
       </div>
     </nav>
 
@@ -645,6 +644,14 @@
             <span class="track"></span>
             <span class="tlabel">记住位置（停稳后保存，重启回原地）</span>
           </label>
+          <label class="toggle">
+            <input id="tokenSpeedEnabled" type="checkbox" />
+            <span class="track"></span>
+            <span class="tlabel">显示 tokens 速度（工作时脚下 ⚡ 角标）</span>
+          </label>
+          <div class="hint">
+            速度取自 ZCode 自己记录的模型用量（只读，桌宠不写入任何数据）；收工时定格为本轮总量与均值。
+          </div>
         </section>
 
         <section class="pane" id="pane-assets">

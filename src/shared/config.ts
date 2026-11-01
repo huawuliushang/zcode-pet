@@ -63,6 +63,12 @@ export interface PetConfig {
    * 主进程扫描时兜底（告警 + 按空串处理），这里不校验存在性。
    */
   assetPack: string;
+  /**
+   * tokens 速度角标（⚡ 42 tok/s）：数据来自主进程对 ZCode 用量库的只读轮询。
+   * 关掉只隐藏角标——轮询照跑（2.5s 两条小查询，实测 ≈18ms，不值得为它接
+   * 配置热重载的生命周期），对用量库永远零写入。
+   */
+  tokenSpeed: { enabled: boolean };
 }
 
 /**
@@ -189,6 +195,11 @@ const isTextsField = (v: unknown): v is PetConfig['workStatusTexts'] => {
 const isZcodeExeField = (v: unknown): v is string => typeof v === 'string';
 const isAssetPackField = (v: unknown): v is string => typeof v === 'string';
 
+const isTokenSpeedField = (v: unknown): v is PetConfig['tokenSpeed'] => {
+  if (!isObj(v)) return false;
+  return typeof v.enabled === 'boolean';
+};
+
 /** 顶层字段校验入口：合法返回 true。设置页保存与读取合并共用，不各写一套。 */
 export function configFieldValid(key: string, value: unknown): boolean {
   switch (key) {
@@ -206,6 +217,8 @@ export function configFieldValid(key: string, value: unknown): boolean {
       return isZcodeExeField(value);
     case 'assetPack':
       return isAssetPackField(value);
+    case 'tokenSpeed':
+      return isTokenSpeedField(value);
     default:
       return false; // 未知顶层字段一律不认（也不透传进成品）
   }
@@ -220,6 +233,7 @@ export const CONFIG_KEYS = [
   'workStatusTexts',
   'zcodeExe',
   'assetPack',
+  'tokenSpeed',
 ] as const;
 
 /**
@@ -275,6 +289,10 @@ export function mergeConfig(base: PetConfig, overlay: unknown, warn?: (message: 
       case 'assetPack':
         if (isAssetPackField(raw)) out.assetPack = raw;
         else warn?.('配置 assetPack 非法，已取默认值');
+        break;
+      case 'tokenSpeed':
+        if (isTokenSpeedField(raw)) out.tokenSpeed = raw;
+        else warn?.('配置 tokenSpeed 段非法，已取默认值');
         break;
       default:
         break; // 未知顶层字段：忽略（成品只含已知字段）

@@ -142,12 +142,18 @@ pets/<套件名>-animation/   人物套件：整套素材，「当前形象」�
 
 设计要点：`PostToolUse` 归 result（整理档）而非切回 thinking，working↔result 由 5 秒滞回（`WORK_STATE_GAP_MS`）压住，防工具秒回时换片轰炸；同状态不重播动画（`shouldInterrupt`）但任务详情变了会刷新气泡；干活期间气泡常驻点名任务（「改文件：pet.ts」），done/error 10 秒收起。
 
+## tokens 速度角标
+
+干活时宠物脚下常驻一枚 ⚡ 角标（设置页可关）：每次模型调用完成即刷新为该次的生成速度「⚡ 42 tok/s」（口径 = 生成 token 数 ÷ 生成窗口，已剔除首字延迟）；收工后随 done 档定格为「⚡ 51.7k tok · 146.7 tok/s」（本轮总量 + 纯生成速度，Σtokens ÷ Σ各次调用窗口，与实时同口径、可直接比；不含跑工具的等待时间）。
+
+数据不来自 hook（hook 载荷没有用量），而是主进程**只读轮询** ZCode 自己落库的用量 SQLite（`~/.zcode/cli/db/db.sqlite`，`ZCODE_HOME` 可覆盖）——桌宠对该库零写入，库不可用时角标静默不显示，其余功能不受影响。算式与格式化在 `src/shared/token-speed.ts`（纯函数单测钉契约），读库薄壳在 `src/main/usage-watcher.ts`。
+
 ## 代码结构
 
 ```
 src/
-  shared/      纯逻辑：物理、多屏几何、漫游、宿主生命周期、事件归约、配置合并（86 个单测）
-  main/        Electron 主进程：透明置顶窗、托盘、事件桥、配置仓库
+  shared/      纯逻辑：物理、多屏几何、漫游、宿主生命周期、事件归约、配置合并、token 速度（99 个单测）
+  main/        Electron 主进程：透明置顶窗、托盘、事件桥、配置仓库、用量库轮询
   renderer/    渲染层：动画、拖拽抛掷、气泡、右键菜单、设置窗口
 plugin/        ZCode 插件源码：.zcode-plugin/ + hooks/ + /pet 斜命令
 scripts/       构建 / 插件打包 / 素材校验 / 安装 / 截图自检 / GLM 转码

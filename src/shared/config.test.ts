@@ -138,6 +138,20 @@ test('assetPack：顶层字符串，没写取默认空串，非字符串告警�
   assert.equal(warned.length, 1);
 });
 
+test('tokenSpeed 段：默认开，整段替换，非法回落', () => {
+  const base = loadDefaults();
+  assert.equal(base.tokenSpeed.enabled, true); // 默认开：这是功能主开关
+  const out = mergeConfig(base, { tokenSpeed: { enabled: false } });
+  assert.equal(out.tokenSpeed.enabled, false);
+  const warned: string[] = [];
+  const out2 = mergeConfig(base, { tokenSpeed: { enabled: 'yes' } }, (m) => warned.push(m));
+  assert.equal(out2.tokenSpeed.enabled, true);
+  assert.equal(warned.length, 1);
+  assert.equal(configFieldValid('tokenSpeed', { enabled: false }), true);
+  assert.equal(configFieldValid('tokenSpeed', { enabled: 1 }), false);
+  assert.equal(configFieldValid('tokenSpeed', null), false);
+});
+
 // ---------- 设置页保存（白名单重建 + 透传保留） ----------
 
 test('buildUserConfig：管理字段来自提交，animations 从磁盘透传', () => {

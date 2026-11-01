@@ -26,6 +26,7 @@ import { collectGeometry } from './geometry.ts';
 import { startBridge } from './bridge.ts';
 import { initBlackbox } from './blackbox.ts';
 import { removeTree } from './remove-tree.ts';
+import { startUsageWatcher } from './usage-watcher.ts';
 import { parseVersion, pickStaleVersionDirs } from '../shared/plugin-cache.ts';
 
 // ---------- Chromium 开关（必须在 app ready 前设置） ----------
@@ -335,10 +336,22 @@ async function main(): Promise<void> {
   const geo = collectGeometry();
   createPetWindow(geo);
 
+  // tokens 速度（脚下角标）：只读轮询 ZCode 用量库，样本推给渲染端。
+  // 该功能对用量库零写入、失败静默降级（角标不显示而已），不随配置开关启停——
+  // 2.5s 一拍的两条小查询实测 ≈18ms，不值得为它接配置热重载的生命周期。
+  const usageWatcher = startUsageWatcher({
+    onSample: (sample) => {
+      petWindow?.webContents.send('pet:token-speed', sample);
+    },
+  });
+
   startBridge(
     (event, payload) => {
       // 事件 → 渲染端。渲染端自己维护状态机（shared/zcode-state.ts），主进程只做转发。
       petWindow?.webContents.send('pet:zcode-event', { event, payload });
+      // Stop（收工）时立即戳一次用量库：轮行通常随轮结束落库，不等下一拍，
+      // 「⚡ 20k tok · 28 tok/s」的定格最多滞后一个轮询周期的情况就不会出现。
+      if (event === 'Stop') usageWatcher.poke();
     },
     {
       // 状态查询：向渲染端要快照。渲染端没起来就返回 null。
@@ -789,14 +802,6 @@ ipcMain.handle('settings:reveal', () => {
 
 /** 渲染端启动时拉首份用户动画列表（推送通道可能早于渲染端监听就绪，拉取避免竞态）。 */
 ipcMain.handle('pet:get-user-anims', () => userAssets.userAnims);
-
-/** 打开用户素材目录（不存在则创建后打开；引导用户往这里丢散装 webm）。 */
-ipcMain.handle('settings:open-anim-folder', () => {
-  void shell.openPath(userAssets.ensureLooseDir()).catch(() => {
-    /* 打不开就算了，不打扰用户 */
-  });
-  return { ok: true as const };
-});
 
 // ---------- IPC：设置页「动画与形象」（5.4） ----------
 // 清单/导入/删除/切换/预览一组。文件操作直接落盘，成功后 pushConfig 让桌宠与托盘

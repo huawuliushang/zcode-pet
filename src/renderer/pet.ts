@@ -77,6 +77,8 @@ export class Pet {
   private videoBox!: HTMLDivElement;
   private hit!: HTMLDivElement;
   private bubble!: HTMLDivElement;
+  /** tokens 速度角标（脚下；setSpeedBadge 控制显隐与文案）。 */
+  private speedEl!: HTMLDivElement;
 
   /** 双缓冲的两个 video */
   private videos: HTMLVideoElement[] = [];
@@ -242,6 +244,14 @@ export class Pet {
     this.bubble.className = 'pet-bubble';
     this.bubble.style.setProperty('--f', `${Math.round(this.size * 0.0455)}px`);
     this.stage.appendChild(this.bubble);
+
+    // tokens 速度角标：气泡的正对面（脚底下方），同样挂舞台里随宠物走。
+    // 字号略小于气泡（--f 独立一份，applyConfig 改尺寸时一并重算）；
+    // 窗口底部的外扩余量正好给它留出空间，溢出舞台边界的部分透明可见。
+    this.speedEl = document.createElement('div');
+    this.speedEl.className = 'pet-speed';
+    this.speedEl.style.setProperty('--f', `${Math.round(this.size * 0.04)}px`);
+    this.stage.appendChild(this.speedEl);
 
     this.root.appendChild(this.stage);
 
@@ -723,6 +733,22 @@ export class Pet {
     this.bubble.classList.remove('is-on');
   }
 
+  // ---------- tokens 速度角标 ----------
+
+  /**
+   * 更新脚下的 tokens 速度角标；null = 隐藏。
+   * 显隐时机由渲染层入口（renderer.ts）按工作状态决定，这里只管 DOM——
+   * 数据面（样本到达）与展示面（状态机）解耦，缺数据不会破坏状态表现。
+   */
+  setSpeedBadge(text: string | null): void {
+    if (text === null) {
+      this.speedEl.classList.remove('is-on');
+      return;
+    }
+    this.speedEl.textContent = text;
+    this.speedEl.classList.add('is-on');
+  }
+
   // ---------- 几何与上报 ----------
 
   private buildSpace(): ThrowSpace {
@@ -986,6 +1012,7 @@ export class Pet {
     this.hit.style.width = `${hb.w}px`;
     this.hit.style.height = `${hb.h}px`;
     this.bubble.style.setProperty('--f', `${Math.round(this.size * 0.0455)}px`);
+    this.speedEl.style.setProperty('--f', `${Math.round(this.size * 0.04)}px`);
     this.space = this.buildSpace();
 
     // 变小后原位置可能出界（变大一般不会，但夹一下无害）

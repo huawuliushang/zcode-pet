@@ -67,6 +67,7 @@
 | 20  | 弹弓 / 飞行点击积分 / 悬浮提示 | `src/shared/physics.ts`、`src/shared/score-popup.ts`、`src/shared/tooltip.ts`     | 无                                               | P2     | M    | [ ]  |
 | 21  | 宠物互撞                       | `src/shared/physics.ts` `collidePet`                                              | 无（依赖多宠，随其暂缓）                         | P2     | M    | [ ]  |
 | 22  | 中英双语 / 无障碍              | `src/client/settings.ts`、`prefers-reduced-motion`                                | 中文；仅关闭视频过渡                             | P2     | S    | [ ]  |
+| 23  | tokens 速度角标                | —（dsh 无此功能；读库做法参考 `zcode-fox-widget/lib/turn-cost.mjs`）              | 脚下 ⚡ 角标，实时单次速度 + 收工轮汇总（M 后新增） | P1     | M    | [x]  |
 
 ## 4. P0 — 手感与正确性
 
@@ -451,3 +452,30 @@ M5 可以按真实需求逐项补，不必等 LLM。
   filter-repo 清除素材并重写历史**（命令原文在 README），exclude 里留了注释版
   条目防回灌。check-assets/契约测试的无素材降级逻辑保留（转公开后的克隆形态
   依然走得通）。代码注释 9 处口径同步。
+- 2026-11-01：**tokens 速度角标（总表 #23）**。干活时宠物脚下常驻「⚡ 42 tok/s」
+  （每次模型调用完成即刷新），收工随 done 档定格「⚡ 总token · 轮均速度」10 秒后收，
+  设置页可关（`tokenSpeed.enabled`）。要点：
+  - **数据源是直读 ZCode 用量库，不是 hook**——hook 载荷不带 token 用量（fox-widget
+    同样不依赖）。读法照抄 fox-widget：`node:sqlite` readOnly + timeout 2s、打开失败
+    5s 退避、查询失败弃句柄重开；`ZCODE_HOME` 可覆盖库路径。对本机库做了打开前后
+    字节数对比，**零写入已实测证实**。
+  - **真实库比 fox-widget 手写 fixture 富**（PRAGMA table_info 定案）：model_usage
+    每行自带 first_token_at / completed_at / duration_ms / time_to_first_token_ms，
+    可算精确单次生成速度（窗口 = completed_at − first_token_at，与 duration − ttft
+    实测恒等；<500ms 视为 TTFT 假尖峰拒出数）；turn_usage 没有 running 态——轮行
+    只在轮结束落库，所以**实时盯 model_usage（调用行轮中即落），轮汇总才用
+    turn_usage**，轮均分母用 first_model_start_at 剔除轮首开销。不做相邻行差分
+    （区间含工具时间，失真）。
+  - 分层：算式/格式化在 `shared/token-speed.ts`（12 个单测钉契约，含 12345→"12.3k"、
+    19997→"20k" 锚点）；读库薄壳 `main/usage-watcher.ts`（2.5s 两条小查询实测
+    ≈18ms，首拍只对齐不发样防误报历史轮；Stop 事件触发即时 poke 降低定格延迟）；
+    渲染端 `renderer.ts` 按工作档门控显隐（sticky 显实时、done 显定格），样本与
+    状态两条到达路径都触发重刷；`/state` 快照附带 tokenSpeed 字段（/pet 命令兼容）。
+  - 配置五件套走标准流程（默认 jsonc + 守卫 + 整段替换 + 设置页开关）；关开关仅
+    隐藏角标，轮询照跑（不值得为它接热重载生命周期）。测试 86 → 99。
+- 2026-11-01（补充）：**收工定格速度改纯生成口径**（用户指出两数应可比）。原轮均
+  分母是整轮墙钟（first_model_start_at → completed_at），工具执行时间被摊进去，
+  本轮实测 62.7 tok/s，与干活时实时的 100+ 对不上；改为 Σtokens ÷ Σ各次调用
+  生成窗口（每段从各自首 token 起算，TTFT 不进分母），同轮 ≈146.7 tok/s，与实时
+  同语义。墙钟轮均保留作回落（旧库无 first_token_at 时），聚合查询走
+  model_usage_session_turn_idx（轮内几十行，瞬间）。测试 99 → 101。

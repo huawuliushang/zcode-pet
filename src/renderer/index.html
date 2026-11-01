@@ -142,6 +142,33 @@
         border-top-color: rgba(235, 250, 238, 0.96);
       }
 
+      /* tokens 速度角标：脚底下方（气泡的正对面）。工作时常驻「⚡ 42 tok/s」，
+         收工后随 done 档定格为「⚡ 12.3k tok · 28 tok/s」再一起收。
+         定位基准是舞台（宠物本体），溢出舞台底边的部分落在窗口的外扩余量里，
+         那片区域透明且点击穿透，不挡下层应用。 */
+      .pet-speed {
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        top: calc(100% - var(--pet-size, 462px) * 0.045);
+        width: max-content;
+        padding: calc(var(--f) * 0.3) calc(var(--f) * 0.55);
+        border-radius: calc(var(--f) * 0.6);
+        background: rgba(255, 255, 255, 0.88);
+        color: #2b2b2b;
+        font-size: var(--f);
+        line-height: 1.4;
+        z-index: 3;
+        pointer-events: none;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+        opacity: 0;
+        transition: opacity 0.25s ease;
+        white-space: nowrap;
+      }
+      .pet-speed.is-on {
+        opacity: 1;
+      }
+
       /* 右键菜单 */
       .pet-menu {
         position: fixed;
