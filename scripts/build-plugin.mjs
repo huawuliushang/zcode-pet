@@ -18,6 +18,9 @@
  *   runtime/zcode-pet.exe + Chromium 资源
  *     （exe 在打包时由 electron.exe 改名并改写版本资源，见 scripts/brand-electron.mjs，
  *      否则任务管理器里进程名叫 electron.exe；hook 侧对旧名保持兼容回退）
+ *     runtime/resources/default_app.asar 以 .asar.pack 形式随包：ZCode 的 Electron
+ *     运行时把 .asar 路径当虚拟目录，UI 市场刷新复制时会报 Invalid package；启动前
+ *     由 hooks/notify.mjs / launch.cmd 还原成 default_app.asar（Electron 启动必需，不能删）
  *
  * 用法：
  *   node scripts/build-plugin.mjs                  # 输出到 ../plugins/zcode-pet
@@ -26,7 +29,17 @@
  * 注意：runtime 约 350MB。已经拷贝且版本未变时不会重复拷贝，
  * 但首次构建和 Electron 升级后会明显慢一点。
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -131,6 +144,29 @@ if (!runtimeReady) {
 // 桌宠正在运行时 exe 被锁，这里会抛错——报给用户先退出桌宠，别产出半残插件。
 if (!(await ensureBranded(RUNTIME, { log: (m) => console.log(`[build-plugin] ${m}`) }))) {
   fail(`runtime 里找不到 Electron 可执行体（${join(RUNTIME, 'electron.exe')} / zcode-pet.exe）`);
+}
+
+// ---------- default_app.asar 改名 .asar.pack ----------
+// ZCode 3.18.2 的 UI 市场刷新跑在 Electron 运行时里，路径里的 .asar 会被 asar 虚拟
+// 文件系统拦截，复制阶段直接报 `Invalid package ...default_app.asar`（用系统 Node 跑的
+// CLI 不受影响）。但 Electron 启动又必须有这个文件（删了 zcode-pet.exe 会无输出秒退）。
+// 所以产物里存成 default_app.asar.pack，hooks/notify.mjs 与 launch.cmd 在启动 exe 前
+// 还原成 default_app.asar。这样 UI 刷新/安装复制的是普通文件，运行期仍拿得到 asar。
+const RESOURCES = join(RUNTIME, 'resources');
+const DEFAULT_APP_ASAR = join(RESOURCES, 'default_app.asar');
+const DEFAULT_APP_PACK = join(RESOURCES, 'default_app.asar.pack');
+if (existsSync(DEFAULT_APP_ASAR)) {
+  rmSync(DEFAULT_APP_PACK, { force: true });
+  renameSync(DEFAULT_APP_ASAR, DEFAULT_APP_PACK);
+  console.log('[build-plugin] default_app.asar → default_app.asar.pack（UI 市场刷新兼容）');
+}
+
+// 兜底：产物里不允许出现 .asar（.asar.pack 是普通文件，不匹配）。
+const leftoverAsar = readdirSync(OUT, { recursive: true })
+  .map((entry) => String(entry))
+  .filter((entry) => entry.toLowerCase().endsWith('.asar'));
+if (leftoverAsar.length > 0) {
+  fail(`插件产物里仍有 asar（UI 市场刷新会报 Invalid package）：${leftoverAsar.join(', ')}`);
 }
 
 // ---------- 输出摘要 ----------

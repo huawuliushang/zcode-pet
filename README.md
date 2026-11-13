@@ -45,7 +45,8 @@ plugins/
     hooks/                  # hooks.json + notify.mjs + notify.cmd + launch.cmd
     commands/pet.md
     app/                    # package.json + lib/ + assets/
-    runtime/                # zcode-pet.exe + Chromium 资源（约 357MB）
+    runtime/                # zcode-pet.exe + Chromium 资源（约 357MB；Electron 的
+                            # default_app.asar 以 .asar.pack 随包，启动前由 hook 还原）
 ```
 
 ZCode 里「插件市场 → 添加 → 添加插件市场」粘贴 `D:\git\pet\plugins`，安装后**新建任务**即自动拉起。关键点：
@@ -56,7 +57,7 @@ ZCode 里「插件市场 → 添加 → 添加插件市场」粘贴 `D:\git\pet\
 - **生命周期绑定**：插件拉起时设 `ZCODE_PET_BOUND_TO_ZCODE=1`，每 2 秒探活 ZCode，退出后最多 6 秒自动退出，ZCode 重启自动改绑。手动 `npm start` 不绑定。`/state` 的 `lifecycle` 可查。
 - hook 入口目前是 `cmd.exe` 包装，macOS/Linux 用方式二。
 
-> 之前用过 `npm run install:zcode` 的话，装插件前先 `npm run uninstall:zcode`，否则事件重复上报。
+> 插件 hooks 是唯一注册方式；`npm run install:zcode` 只用于临时开发。两者不要同装——`install:zcode` 检测到市场里已装 zcode-pet 会直接拒绝（`--force` 可强制）。
 
 #### 清理插件版本缓存
 
@@ -189,6 +190,8 @@ ZCODE_PET_SETTINGS_SHOT=./settings.png npx electron .                     # 设�
 - **桌宠不出现**：插件方式要**新建任务**（自动拉起只在 `SessionStart`）或跑 `/pet`；源码方式看 `npm start` 是否在跑、托盘左键点一下。
 - **ZCode 里没反应**：`curl http://127.0.0.1:7411/state` 确认活着 → 插件已启用（或 `hooks.enabled` 为 true 且有七条）→ 两种安装方式别同装（先 `npm run uninstall:zcode`）→ 端口被占则日志有「事件桥启动失败」，改 `src/shared/constants.ts` 的 `BRIDGE_PORT` 重建。
 - **插件装了起不来**：安装目录缺 `runtime/zcode-pet.exe` 或 `app/lib/main.js` 即打包不完整，重新 `npm run build:plugin`。
+- **市场刷新报 `Invalid package ...default_app.asar`**：ZCode 的 UI 刷新跑在 Electron 运行时里，路径里的 `.asar` 会被 asar 虚拟文件系统拦截（用系统 Node 跑的 CLI 不受影响）。插件把 `default_app.asar` 以 `default_app.asar.pack` 随包，启动前由 `notify.mjs` / `launch.cmd` 还原；重新 `npm run build:plugin` 后刷新即可。**不要删这个文件**——Electron 启动必需，删了桌宠会无输出秒退。
+- **市场刷新报 `EPERM rename ... -> .<市场>.backup`**：上一次刷新留下的 `.dev-pet-*.backup` 目录还在，或瞬时扫描占用；删掉 `~/.zcode/cli/plugins/marketplaces/.<市场>.backup` 后重试。CLI 刷新偶尔也会撞到，原样重跑一次通常就过。
 - **不随 ZCode 退出**：`/state` 看 `lifecycle`——`bound:false` 是手动启动的常驻实例，属正常；`bound:true` 时 ZCode 退出后最多 6 秒会退。
 - **气泡中文变方块**：`assets/上首软糖体.ttf` 丢了，从 [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) 的 `assets/fonts/` 拷回。
 - **配置没生效**：托盘「重载配置」；解析失败看 `<userData>/zcode-pet.log`（常见原因：尾逗号）。

@@ -5,7 +5,8 @@
  * 为什么还保留这条路：本地开发时改一行 hook 就要重新打包 380MB 的插件太麻烦；
  * 配置文件的 hooks 段是 ZCode 文档里支持的正式入口，改完下次会话即生效。
  * 面向用户安装请优先用 `npm run build:plugin` + 本地插件市场（见 README）。
- * 注意：两种方式不要同时装，否则同一事件会被上报两次。
+ * 注意：两种方式不要同时装，否则同一事件会被上报两次——所以检测到市场里已装
+ * zcode-pet 时本脚本直接拒绝安装，确实要临时双装请显式加 --force。
  *
  * 安全措施（这个脚本会改用户的全局配置，必须小心）：
  *   - 写之前先备份成 config.json.zcode-pet.bak（覆盖上一次的备份）
@@ -31,6 +32,22 @@ const NODE = process.execPath;
 
 const dryRun = process.argv.includes('--dry-run');
 const uninstall = process.argv.includes('--uninstall');
+const force = process.argv.includes('--force');
+
+/** 市场安装记录：ZCode 把已装插件写在这里。 */
+const INSTALLED_PLUGINS = join(homedir(), '.zcode', 'cli', 'plugins', 'installed_plugins.json');
+
+/** 市场里已经装了 zcode-pet 吗（任意 marketplace）？读不到/坏 JSON 都当没装。 */
+const findInstalledPet = () => {
+  if (!existsSync(INSTALLED_PLUGINS)) return null;
+  try {
+    const data = JSON.parse(readFileSync(INSTALLED_PLUGINS, 'utf8'));
+    const plugins = Array.isArray(data?.plugins) ? data.plugins : [];
+    return plugins.find((p) => p?.name === 'zcode-pet' || String(p?.id ?? '').startsWith('zcode-pet@')) ?? null;
+  } catch {
+    return null;
+  }
+};
 
 /** ZCode 支持的七个事件（与本项目 hooks.json 严格一致）。 */
 const EVENTS = [
@@ -63,6 +80,18 @@ const main = () => {
     console.error(`[install] 找不到 ZCode 配置：${CONFIG_PATH}`);
     console.error('先启动一次 ZCode 客户端让它生成配置，再回来跑这个脚本。');
     process.exit(1);
+  }
+
+  // 已装插件时拒绝再写全局 hooks：两套同时生效会让每个事件上报两次。
+  if (!uninstall && !force) {
+    const installed = findInstalledPet();
+    if (installed) {
+      console.error(`[install] 检测到市场里已安装 ${installed.id ?? 'zcode-pet'}。`);
+      console.error(`[install] 位置：${installed.installPath ?? '(未知)'}`);
+      console.error('[install] 插件 hooks 与全局 hooks 同时生效会让每个事件上报两次；');
+      console.error('          保留插件 hooks 就不要装全局 hooks。确实要临时双装请加 --force。');
+      process.exit(1);
+    }
   }
 
   const raw = readFileSync(CONFIG_PATH, 'utf8');

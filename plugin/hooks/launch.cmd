@@ -23,5 +23,9 @@ if exist "%~dp0..\runtime\zcode-pet.exe" (
   set "EXE=%~dp0..\..\node_modules\electron\dist\electron.exe"
   set "APP=%~dp0..\.."
 )
+rem The plugin ships Electron's default_app.asar as .asar.pack because ZCode's
+rem Electron-based UI marketplace refresh treats a .asar path as a virtual directory
+rem and fails with "Invalid package". Restore it before starting the exe.
+if not exist "%~dp0..\runtime\resources\default_app.asar" if exist "%~dp0..\runtime\resources\default_app.asar.pack" copy /y "%~dp0..\runtime\resources\default_app.asar.pack" "%~dp0..\runtime\resources\default_app.asar" >nul 2>nul
 if defined EXE start "" "%EXE%" "%APP%"
 exit /b 0

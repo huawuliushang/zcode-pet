@@ -21,6 +21,11 @@
  *   旧版插件包里仍是 electron.exe，查找时两个名字都认）
  *   源码目录里没有 runtime 时，notify.cmd 回落到系统 `node`。
  *
+ * default_app.asar 的 .pack 还原：
+ *   ZCode 3.18.2 的 UI 市场刷新跑在 Electron 运行时里，路径里的 .asar 会被 asar 虚拟
+ *   文件系统拦截，复制阶段报 Invalid package。所以 build:plugin 把 Electron 启动必需的
+ *   default_app.asar 存成 default_app.asar.pack，这里在 spawn 前还原；launch.cmd 同理。
+ *
  * 自启动的边界：
  *   只有 `SessionStart` 会拉起桌宠。用户在托盘里主动"退出"后，
  *   下一次工具事件不会又把宠物弹回来——这是刻意的，重启发生在下一次新会话。
@@ -28,7 +33,7 @@
  */
 import { request } from 'node:http';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
@@ -157,6 +162,25 @@ const findApp = () => {
 };
 
 /**
+ * 把打包时改名的 default_app.asar.pack 还原成 Electron 启动必需的 default_app.asar。
+ *
+ * 为什么不直接随包 asar：ZCode 的 UI 市场刷新/安装在 Electron 运行时里做复制，路径里
+ * 的 .asar 会被 asar 虚拟文件系统拦截，报 `Invalid package ...default_app.asar`。存成
+ * 普通文件后缀后复制链正常；这里只在真正启动前还原（110KB，幂等，已存在就跳过）。
+ * 任何失败都静默：hook 挡在工具调用前，绝不能因为还原失败影响到 ZCode。
+ */
+const ensureDefaultAppAsar = (exe) => {
+  try {
+    const resources = join(dirname(exe), 'resources');
+    const asar = join(resources, 'default_app.asar');
+    const pack = join(resources, 'default_app.asar.pack');
+    if (!existsSync(asar) && existsSync(pack)) copyFileSync(pack, asar);
+  } catch {
+    /* 静默：Electron 自己会报启动错误，别把 hook 的退出码弄脏 */
+  }
+};
+
+/**
  * 拉起桌宠（detached + 忽略 stdio）。
  *
  * 关键点：必须把 `ELECTRON_RUN_AS_NODE` 从子进程环境里删掉。
@@ -169,6 +193,9 @@ const launchPet = () => {
     record('launch-skip: 找不到完整的 Electron 运行时（缺 exe / 哨兵文件 / lib/main.js）');
     return;
   }
+
+  // 插件发行版里 asar 以 .pack 存放，Electron 启动前必须还原（见上方说明）。
+  ensureDefaultAppAsar(target.exe);
 
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
