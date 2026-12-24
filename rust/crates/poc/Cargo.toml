@@ -1,0 +1,19 @@
+[package]
+name = "zcode-pet-poc"
+description = "Phase 1 门禁 POC：egui 透明置顶窗 + 动画 WebP 解帧 + 命中穿透 + 中文/IME + 第二 viewport（RUST-REWRITE.md §5 Phase 1）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+image-webp = "0.2"
+raw-window-handle = "0.6"
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+# release 体积/优化口径统一在 workspace 根定义（子 crate 里写 profile 会被 cargo 拒绝）

@@ -1,0 +1,43 @@
+[package]
+name = "zcode-pet"
+description = "ZCode 桌宠主程序：egui 透明置顶窗 + 事件桥 + 动画舞台 + 设置（RUST-REWRITE.md Phase 4）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zcode-pet"
+path = "src/main.rs"
+
+[dependencies]
+zcode-pet-core = { path = "../core" }
+zcode-pet-hook = { path = "../hook" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny_http = "0.12"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+# 直接依赖只为一个特性：打开 egui 的 monochrome_emoji_fonts（eframe 没转出这个特性）。
+# 气泡文案（🧱）、速度角标（⚡）与设置页图标都是 emoji，没有这套字体就是空白；
+# 与 eframe 的 egui 是同一个包，Cargo 特性统一后生效。
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
+raw-window-handle = "0.6"
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+tray-icon = "0.29.0"
+muda = "0.22.3"
+png = "0.18.1"
+# 设置窗「导入动画 / 导入形象套件」的 native 文件对话框（对齐原 Electron dialog）。
+# 只引 Windows 原生实现：默认特性是 Linux 的 xdg-portal/wayland，桌面端用不上。
+rfd = { version = "0.18", default-features = false }
+
+[build-dependencies]
+# 编译期嵌 Windows 资源：exe 图标（assets/icon.ico）+ 版本信息（Phase 5「图标版本走 cargo」）。
+winresource = "0.1"

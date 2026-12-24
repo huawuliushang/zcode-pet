@@ -12,17 +12,17 @@ description: 打开桌宠控制台，查看当前桌宠状态并指挥它做动�
 curl -s --max-time 3 http://127.0.0.1:7411/state
 ```
 
-如果连不上（返回空或报错），运行一次启动脚本：
+如果连不上（返回空或报错），用 PowerShell 拉起插件目录里的桌宠主程序（设置生命周期绑定环境变量）：
 
 ```bash
-cmd /c "${ZCODE_PLUGIN_ROOT}\hooks\launch.cmd" --bound
+powershell -NoProfile -Command "$env:ZCODE_PET_BOUND_TO_ZCODE='1'; Start-Process '${ZCODE_PLUGIN_ROOT}\zcode-pet.exe'"
 ```
 
-`--bound` 表示让桌宠跟随 ZCode 生命周期：ZCode 退出后它会自动退出。
+`ZCODE_PET_BOUND_TO_ZCODE=1` 表示让桌宠跟随 ZCode 生命周期：ZCode 退出后它会自动退出。
 
 等 1 秒再查一次。仍然连不上，就直接告诉用户：
 
-> 桌宠没能启动，插件文件可能不完整。请重新安装插件，或检查插件目录下的 `runtime/` 和 `app/` 是否存在。
+> 桌宠没能启动，插件文件可能不完整。请重新安装插件，或检查插件目录下的 `zcode-pet.exe` 和 `assets/` 是否存在。
 
 **让它做动作**
 

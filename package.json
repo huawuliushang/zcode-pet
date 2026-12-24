@@ -1,33 +1,24 @@
 {
   "name": "zcode-pet",
-  "version": "0.1.1",
+  "version": "0.3.0",
   "description": "ZCode 桌面宠物 —— GLM 女仆盯着 ZCode 干活：你在敲字她在想，工具要批准她举手，一轮结束她撒欢。",
-  "type": "module",
-  "main": "lib/main.js",
+  "private": true,
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "build:plugin": "npm run build && node scripts/build-plugin.mjs",
-    "watch": "node scripts/build.mjs --watch",
+    "build": "node scripts/build-rust.mjs",
+    "build:rust": "node scripts/build-rust.mjs",
+    "build:plugin": "node scripts/build-rust.mjs && node scripts/build-plugin.mjs",
+    "start": "node scripts/start.mjs",
     "port:glm": "node scripts/port-glm-assets.mjs",
-    "start": "npm run build && electron .",
-    "postinstall": "node scripts/brand-electron.mjs --dist",
-    "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/shared/*.test.ts",
-    "check:assets": "node --experimental-strip-types scripts/check-assets.mjs",
-    "clean:cache": "node --experimental-strip-types scripts/clean-plugin-cache.mjs",
+    "check:assets": "node scripts/check-assets.mjs",
+    "clean:cache": "node scripts/clean-plugin-cache.mjs",
     "install:zcode": "node scripts/install-plugin.mjs",
     "uninstall:zcode": "node scripts/install-plugin.mjs --uninstall",
-    "verify": "npm run typecheck && npm test && npm run check:assets && npm run build",
+    "verify": "node scripts/verify.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
-    "electron": "^45.0.0",
-    "esbuild": "^0.25.0",
-    "prettier": "^3.9.6",
-    "rcedit": "^5.0.1",
-    "typescript": "^5.9.0"
+    "prettier": "^3.9.6"
   },
   "engines": {
     "node": ">=22.12.0"

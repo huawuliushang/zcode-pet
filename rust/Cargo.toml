@@ -1,0 +1,21 @@
+# zcode-pet 的 Rust 工作区（RUST-REWRITE.md §4.2 的 crates/ 布局）。
+# Phase 0 只挂 hook 一个 crate：stdin JSON → POST 127.0.0.1:7411/event，
+# 纯 std 实现（风险表要求「零外部依赖也能跑」，crates.io 不稳时照样能构建）；
+# 后续 crate（core / pet）按 Phase 3 / Phase 4 追加进 members。
+[workspace]
+resolver = "2"
+members = ["crates/hook", "crates/core", "crates/poc", "crates/pet"]
+
+[workspace.package]
+edition = "2024"
+version = "0.3.0"
+license = "MIT"
+
+# hook 与桌宠 exe 都按「小而快」收敛：体积优先于编译速度。
+# 注意不要设 panic = "abort"：hook 靠 catch_unwind 把任何 panic 兜成 exit 0，
+# abort 会绕过它（退出码非 0 会拖累 ZCode 的工具调用链）。
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

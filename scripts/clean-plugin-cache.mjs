@@ -4,9 +4,9 @@
  *
  * 背景：ZCode 市场安装是按版本各缓存一份
  * （`~/.zcode/cli/plugins/cache/<marketplace>/zcode-pet/<版本>/`）且**从不删除**，
- * 每份自带约 380MB 的 Electron 运行时 + webm 素材。桌宠主进程启动时会自动清比自己
- * 旧的副本（见 src/main/index.ts 的 cleanupStalePluginCopies），这个脚本是它的
- * 人工兜底：桌宠跑在源码目录时、或者卸载插件后想收回磁盘时用它。
+ * 每份自带主程序 + 随包素材（现在约 35MB；旧 Electron 版约 380MB）。Rust 桌宠主程序
+ * 启动时会自动清比自己旧的副本（rust/crates/pet/src/services/plugin_cache.rs），本脚本
+ * 是它的人工兜底：桌宠跑在源码目录时、或者卸载插件后想收回磁盘时用它。
  *
  * 用法：
  *   npm run clean:cache              各 marketplace 里只保留最新版本，删更旧的
@@ -16,7 +16,7 @@
  * 安全边界：
  *   - 只碰每个 marketplace 下名为 zcode-pet 的这一层，别的插件的缓存（官方市场等）
  *     绝不看第二眼；
- *   - 只删版本形态的目录名（复用 src/shared/plugin-cache.ts 的判断）；
+ *   - 只删版本形态的目录名（与 rust/crates/core/src/plugin_cache.rs 同一套 semver 口径）；
  *   - 删之前探一下本机桌宠端口，桌宠在跑就提示——虽然正在运行的副本通常因为
  *     文件占用删不干净，但**素材是可以被删掉的**（webm 是按需读取的），删到
  *     正在跑的那份会让动画中途 404。
@@ -25,7 +25,40 @@ import { readdirSync, rmdirSync, statSync, unlinkSync, existsSync } from 'node:f
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
-import { parseVersion, pickStaleVersionDirs, compareVersions } from '../src/shared/plugin-cache.ts';
+
+/** 宽松 semver：`x.y.z[-pre]`；非法名返回 null（与 core::plugin_cache 同口径）。 */
+const parseVersion = (name) => {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/u.exec(name);
+  if (!m) return null;
+  if (m[4] === '') return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre: m[4] ? m[4].split('.') : [] };
+};
+const compareVersions = (a, b) => {
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  if (pa && !pb) return -1;
+  if (!pa && pb) return 1;
+  if (!pa && !pb) return 0;
+  for (const k of ['major', 'minor', 'patch']) {
+    if (pa[k] !== pb[k]) return pa[k] < pb[k] ? -1 : 1;
+  }
+  if (!pa.pre.length || !pb.pre.length) return pb.pre.length - pa.pre.length; // 正式版 > 预发布
+  const kind = (x) => (/^\d+$/u.test(x) ? 0 : 1);
+  const n = Math.min(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < n; i += 1) {
+    const x = pa.pre[i];
+    const y = pb.pre[i];
+    if (x === y) continue;
+    if (kind(x) !== kind(y)) return kind(x) - kind(y);
+    if (kind(x) === 0) return Number(x) - Number(y);
+    return x < y ? -1 : 1;
+  }
+  return pa.pre.length - pb.pre.length;
+};
+const pickStaleVersionDirs = (names, own) => {
+  if (!parseVersion(own)) return [];
+  return names.filter((n) => parseVersion(n) && compareVersions(n, own) < 0).sort(compareVersions);
+};
 
 const CACHE_ROOT = join(homedir(), '.zcode', 'cli', 'plugins', 'cache');
 const dryRun = process.argv.includes('--dry-run');

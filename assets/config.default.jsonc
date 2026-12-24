@@ -1,12 +1,12 @@
 // zcode-pet 内置默认配置 —— 绝对正确的默认值来源（与 dsh-pet 的 assets/config.jsonc 同一地位）。
 //
-// 合并规则（src/shared/config.ts 的 mergeConfig，与 dsh-pet 同语义）：
+// 合并规则（rust/crates/core/src/config.rs 的 merge_config，与 dsh-pet 同语义）：
 //   - 用户层（<userData>/config.jsonc）写了的字段整段替换这里的对应字段；
 //     没写 → 用这里的值；**写了但非法 → 告警 + 回落这里的值**。
 //   - 「整段替换」不做子键回填：想改 pet.size 就要写完整的 pet 段。
 //     这是有意的（消费端拿到的一定是填满的成品，不需要层层兜底）。
-//   - 修改本文件后要跑 npm run verify：config.test.ts 会钉住「默认配置永远合法」，
-//     check-assets 会核对这里引用的动画名都有对应 webm。
+//   - 修改本文件后要跑 npm run verify：core::config 测试会钉住「默认配置永远合法」，
+//     check:assets 会核对这里引用的动画名都有对应 webm。
 //
 // 注意（给手改这份文件的人）：不要用 prettier 格式化它（已在 .prettierignore）——
 // 仓库的 trailingComma:"all" 会加出严格 JSON 不接受的尾逗号；也不要自己加尾逗号。
@@ -34,7 +34,7 @@
     "persistPosition": true
   },
 
-  // 拖拽抛掷手感（公式在 src/shared/physics.ts，钉死与 dsh-pet 一致的抛掷手感）。
+  // 拖拽抛掷手感（公式在 rust/crates/core/src/physics.rs，钉死与 dsh-pet 一致的抛掷手感）。
   //   gravity       抛掷重力（px/s²），越大落地越快；
   //   restitution   碰边恢复系数 [0,1]，每次反弹保留的速度比例；
   //   groundFriction 地面水平摩擦（/s），越大滑行越短；

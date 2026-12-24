@@ -1,0 +1,16 @@
+[package]
+name = "zcode-pet-hook"
+description = "ZCode hook 桥：stdin JSON → POST 127.0.0.1:7411/event（stdout 严格为空、永远 exit 0）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# lib + bin 双目标：Phase 5 把 hook 并进主 exe 时，`zcode-pet.exe hook` 子命令
+# 直接依赖这个 lib 复用同一份逻辑，不复制粘贴。
+[lib]
+name = "zcode_pet_hook"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zcode-pet-hook"
+path = "src/main.rs"

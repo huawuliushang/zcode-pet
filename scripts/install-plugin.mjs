@@ -27,8 +27,13 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CONFIG_PATH = join(homedir(), '.zcode', 'cli', 'config.json');
-const NOTIFY = resolve(ROOT, 'plugin', 'hooks', 'notify.mjs');
-const NODE = process.execPath;
+/**
+ * Phase 5（RUST-REWRITE.md）：hook 是独立的极小 exe（`zcode-pet-hook.exe`，~4ms/次）——
+ * 主 exe 链接 egui/托盘/SQLite 后仅进程初始化就 ~80ms，不能走 hook 热路径。
+ * 全局 hooks 直指构建产物 `rust/target/release/zcode-pet-hook.exe`；`npm run build:rust`
+ * 重新构建后无需再拷。
+ */
+const HOOK_EXE = resolve(ROOT, 'rust', 'target', 'release', 'zcode-pet-hook.exe');
 
 const dryRun = process.argv.includes('--dry-run');
 const uninstall = process.argv.includes('--uninstall');
@@ -60,25 +65,33 @@ const EVENTS = [
   'Stop',
 ];
 
-/** 本项目的 hook 条目。用绝对路径 + 绝对 node 路径，不依赖 PATH。 */
+/** 本项目的 hook 条目。hook 小 exe 直调，不经过 cmd.exe / Node。 */
 const ourHook = () => ({
   type: 'process',
-  command: NODE,
-  args: [NOTIFY],
-  timeoutMs: 2000,
+  command: HOOK_EXE,
+  args: [],
+  timeoutMs: 2500,
 });
 
-/** 判断一条 hook 是不是我们写的。 */
+/** 判断一条 hook 是不是我们写的。旧条目（args 里的 notify.mjs / 独立 hook exe）与新条目（主 exe + hook）都要认。 */
 const isOurs = (h) => {
   if (!h || typeof h !== 'object') return false;
   const args = Array.isArray(h.args) ? h.args : [];
-  return args.some((a) => typeof a === 'string' && a.includes('zcode-pet'));
+  const command = typeof h.command === 'string' ? h.command : '';
+  return args.some((a) => typeof a === 'string' && a.includes('zcode-pet')) || command.includes('zcode-pet');
 };
 
 const main = () => {
   if (!existsSync(CONFIG_PATH)) {
     console.error(`[install] 找不到 ZCode 配置：${CONFIG_PATH}`);
     console.error('先启动一次 ZCode 客户端让它生成配置，再回来跑这个脚本。');
+    process.exit(1);
+  }
+
+  // hook exe 还没构建就直说，别把一个指到不存在文件的 hooks 段写进全局配置
+  if (!uninstall && !existsSync(HOOK_EXE)) {
+    console.error(`[install] 找不到 hook 入口：${HOOK_EXE}`);
+    console.error('[install] 先运行 npm run build:rust（需要 Rust 工具链，见 rust/ 目录）。');
     process.exit(1);
   }
 
@@ -160,9 +173,9 @@ const main = () => {
     console.log('（备份留在 ' + CONFIG_PATH + '.zcode-pet.bak）');
   } else {
     console.log('[install] 已装好。ZCode 下次启动时会调用：');
-    console.log(`           ${NODE} ${NOTIFY}`);
+    console.log(`           ${HOOK_EXE}`);
     console.log('（备份留在 ' + CONFIG_PATH + '.zcode-pet.bak）');
-    console.log('[install] 桌宠没开也不影响 ZCode —— 连不上时脚本直接静默退出。');
+    console.log('[install] 桌宠没开也不影响 ZCode —— 连不上时 hook 直接静默退出。');
   }
 };
 

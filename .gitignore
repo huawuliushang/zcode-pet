@@ -1,5 +1,8 @@
-# 构建产物
+# 旧 Electron 构建产物（Phase 5 切换后不再生成；留忽略防旧工作区误提交）
 lib/
+
+# Rust 构建产物（RUST-REWRITE.md Phase 0 起）
+rust/target/
 
 # 截图自检产物
 shot*.png

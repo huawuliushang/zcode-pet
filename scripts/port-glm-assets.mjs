@@ -3,7 +3,7 @@
 // 否则代码引用的 24 个英文名动画全部缺失（check:assets 会拦住）。
 //
 // 背景（为什么这么做）：
-// - zcode-pet 的播放几何硬编码在 src/shared/constants.ts（640×360 画布、脚底 FEET_Y=330），
+// - zcode-pet 的播放几何硬编码在 rust/crates/core/src/constants.rs（640×360 画布、脚底 FEET_Y=330），
 //   所以换角色的最省事路径是把外部素材「转码对齐」到同一几何，而不是改窗口/命中区代码。
 // - 素材上游 的 GLM 素材是 576×624、30fps 的 VP9-alpha webm（alpha 在 WebM BlockAdditional
 //   附加流里），其官方校准（assets 体系内 glm 的 pet-presentation 值）脚底线在 y=595。

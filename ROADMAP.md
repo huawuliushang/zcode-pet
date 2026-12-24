@@ -1,5 +1,9 @@
 # ROADMAP — zcode-pet 功能路线图（对照 dsh-pet）
 
+> **历史文档（2026-12-24 注）**：项目已在 v0.3.0 重写为纯 Rust（egui + Win32），
+> 文中 `src/`、Electron、`notify.mjs` 等路径与架构都是 Electron 时代的记录；现行架构、
+> 逐阶段进度与实施口径见 [RUST-REWRITE.md](RUST-REWRITE.md)，日常构建/安装见 [README.md](README.md)。
+
 > **定位**：这是一份「差距清单 + 施工单」，不是排期承诺。已经有的能力不再重复设计，
 > 只记录**缺什么、参考哪份 dsh 实现、怎么验收**。补完一项就把 `[ ]` 改成 `[x]`，
 > 并在末尾「变更记录」写一行。
@@ -43,30 +47,30 @@
 优先级：**P0 = 手感/正确性，先做**；**P1 = 产品化，能用得舒服**；**P2 = 生态/LLM，按需做**。
 规模粗估：S < 1 天，M 1~3 天，L 1~2 周，XL > 2 周（单人、熟悉代码后的量级）。
 
-| #   | 能力                           | dsh 参考                                                                          | zcode 现状                                       | 优先级 | 规模 | 完成 |
-| --- | ------------------------------ | --------------------------------------------------------------------------------- | ------------------------------------------------ | ------ | ---- | ---- |
-| 1   | 朝向镜像                       | `src/shared/state.ts` `PetFacing`、`src/client/pet.ts`                            | facing + videoBox 镜像 + 方向素材豁免（M1 已做） | P0     | M    | [x]  |
-| 2   | 连续动画链                     | `src/client/pet.ts` 的 `pickNext`、`src/shared/pickers.ts`、`assets/config.jsonc` | ended 驱动链 + 权重常量（M1 已做）               | P0     | M    | [x]  |
-| 3   | `result`（整理）档             | `src/shared/work-status.ts`                                                       | result 档 + 5s 滞回（M1 已做）                   | P0     | S    | [x]  |
-| 4   | 工作气泡常驻 + 任务详情        | `src/client/pet.ts`、`src/host/work-status.ts`                                    | sticky 气泡 + extractTask（M1 已做）             | P0     | M    | [x]  |
-| 5   | 气泡/工作模式小 bug            | —                                                                                 | say 竞态 / error 不锁 / 托盘探测（M1 已做）      | P0     | S    | [x]  |
-| 6   | 配置文件 + 默认值              | `assets/config.jsonc`、`src/host/config.ts`                                       | jsonc 两层合并 + 整段替换（M2 已做）             | P1     | L    | [x]  |
-| 7   | 设置界面                       | `src/client/settings.ts`（2014 行）                                               | 托盘「设置…」独立窗口（M2 已做）                 | P1     | L    | [x]  |
-| 8   | 多宠物                         | `src/client/pet.ts` `PetMulti`、`runtime/electron-helper/main.js`                 | 单实例单窗口（2026-10-27 按用户决定暂缓）        | P1     | L    | [ ]  |
-| 9   | 自定义动画 / pet pack          | `src/host/index.ts` 素材路由、`README` 方式四                                     | 散装 + 套件两层用户素材（M3 已做）               | P1     | M    | [x]  |
-| 10  | 位置/尺寸持久化                | `src/host/config.ts`                                                              | state.json 防抖写入 + 启动读回 clamp（M2 已做）  | P1     | S    | [x]  |
-| 11  | 系统通知                       | `src/client/notify.ts`、`src/host/notify-events.ts`                               | 只有气泡，无系统 toast                           | P1     | M    | [ ]  |
-| 12  | 自动启动 / 打包发布            | `scripts/prepare.js`、`runtime/electron-helper`                                   | `private: true`，无安装包                        | P1     | M    | [ ]  |
-| 13  | 跨平台                         | `runtime/electron-helper/*`、README 兼容性                                        | Windows 路径/素材/测试为主                       | P1     | L    | [ ]  |
-| 14  | 余额                           | `src/host/balance/`、`src/shared/balance/`                                        | 无                                               | P2     | L    | [ ]  |
-| 15  | 碎碎念                         | `src/host/whisper.ts`、`src/shared/whisper.ts`                                    | 无（素材里有 3 段碎碎念动画未用）                | P2     | L    | [ ]  |
-| 16  | 对话 + 记忆                    | `src/host/chat.ts`                                                                | 无                                               | P2     | L    | [ ]  |
-| 17  | 表情包                         | `src/host/memes.ts`                                                               | 无                                               | P2     | M    | [ ]  |
-| 18  | 对外 HTTP API 扩展             | `src/host/index.ts`、`API.md`、`openapi.yaml`                                     | 只有 `/event` `/state` `/act`                    | P2     | L    | [ ]  |
-| 19  | 播放回执 / 锁 / 第三方菜单     | `src/host/playback.ts`、`src/host/lock.ts`、`src/host/menu.ts`                    | 无                                               | P2     | L    | [ ]  |
-| 20  | 弹弓 / 飞行点击积分 / 悬浮提示 | `src/shared/physics.ts`、`src/shared/score-popup.ts`、`src/shared/tooltip.ts`     | 无                                               | P2     | M    | [ ]  |
-| 21  | 宠物互撞                       | `src/shared/physics.ts` `collidePet`                                              | 无（依赖多宠，随其暂缓）                         | P2     | M    | [ ]  |
-| 22  | 中英双语 / 无障碍              | `src/client/settings.ts`、`prefers-reduced-motion`                                | 中文；仅关闭视频过渡                             | P2     | S    | [ ]  |
+| #   | 能力                           | dsh 参考                                                                          | zcode 现状                                          | 优先级 | 规模 | 完成 |
+| --- | ------------------------------ | --------------------------------------------------------------------------------- | --------------------------------------------------- | ------ | ---- | ---- |
+| 1   | 朝向镜像                       | `src/shared/state.ts` `PetFacing`、`src/client/pet.ts`                            | facing + videoBox 镜像 + 方向素材豁免（M1 已做）    | P0     | M    | [x]  |
+| 2   | 连续动画链                     | `src/client/pet.ts` 的 `pickNext`、`src/shared/pickers.ts`、`assets/config.jsonc` | ended 驱动链 + 权重常量（M1 已做）                  | P0     | M    | [x]  |
+| 3   | `result`（整理）档             | `src/shared/work-status.ts`                                                       | result 档 + 5s 滞回（M1 已做）                      | P0     | S    | [x]  |
+| 4   | 工作气泡常驻 + 任务详情        | `src/client/pet.ts`、`src/host/work-status.ts`                                    | sticky 气泡 + extractTask（M1 已做）                | P0     | M    | [x]  |
+| 5   | 气泡/工作模式小 bug            | —                                                                                 | say 竞态 / error 不锁 / 托盘探测（M1 已做）         | P0     | S    | [x]  |
+| 6   | 配置文件 + 默认值              | `assets/config.jsonc`、`src/host/config.ts`                                       | jsonc 两层合并 + 整段替换（M2 已做）                | P1     | L    | [x]  |
+| 7   | 设置界面                       | `src/client/settings.ts`（2014 行）                                               | 托盘「设置…」独立窗口（M2 已做）                    | P1     | L    | [x]  |
+| 8   | 多宠物                         | `src/client/pet.ts` `PetMulti`、`runtime/electron-helper/main.js`                 | 单实例单窗口（2026-10-27 按用户决定暂缓）           | P1     | L    | [ ]  |
+| 9   | 自定义动画 / pet pack          | `src/host/index.ts` 素材路由、`README` 方式四                                     | 散装 + 套件两层用户素材（M3 已做）                  | P1     | M    | [x]  |
+| 10  | 位置/尺寸持久化                | `src/host/config.ts`                                                              | state.json 防抖写入 + 启动读回 clamp（M2 已做）     | P1     | S    | [x]  |
+| 11  | 系统通知                       | `src/client/notify.ts`、`src/host/notify-events.ts`                               | 只有气泡，无系统 toast                              | P1     | M    | [ ]  |
+| 12  | 自动启动 / 打包发布            | `scripts/prepare.js`、`runtime/electron-helper`                                   | `private: true`，无安装包                           | P1     | M    | [ ]  |
+| 13  | 跨平台                         | `runtime/electron-helper/*`、README 兼容性                                        | Windows 路径/素材/测试为主                          | P1     | L    | [ ]  |
+| 14  | 余额                           | `src/host/balance/`、`src/shared/balance/`                                        | 无                                                  | P2     | L    | [ ]  |
+| 15  | 碎碎念                         | `src/host/whisper.ts`、`src/shared/whisper.ts`                                    | 无（素材里有 3 段碎碎念动画未用）                   | P2     | L    | [ ]  |
+| 16  | 对话 + 记忆                    | `src/host/chat.ts`                                                                | 无                                                  | P2     | L    | [ ]  |
+| 17  | 表情包                         | `src/host/memes.ts`                                                               | 无                                                  | P2     | M    | [ ]  |
+| 18  | 对外 HTTP API 扩展             | `src/host/index.ts`、`API.md`、`openapi.yaml`                                     | 只有 `/event` `/state` `/act`                       | P2     | L    | [ ]  |
+| 19  | 播放回执 / 锁 / 第三方菜单     | `src/host/playback.ts`、`src/host/lock.ts`、`src/host/menu.ts`                    | 无                                                  | P2     | L    | [ ]  |
+| 20  | 弹弓 / 飞行点击积分 / 悬浮提示 | `src/shared/physics.ts`、`src/shared/score-popup.ts`、`src/shared/tooltip.ts`     | 无                                                  | P2     | M    | [ ]  |
+| 21  | 宠物互撞                       | `src/shared/physics.ts` `collidePet`                                              | 无（依赖多宠，随其暂缓）                            | P2     | M    | [ ]  |
+| 22  | 中英双语 / 无障碍              | `src/client/settings.ts`、`prefers-reduced-motion`                                | 中文；仅关闭视频过渡                                | P2     | S    | [ ]  |
 | 23  | tokens 速度角标                | —（dsh 无此功能；读库做法参考 `zcode-fox-widget/lib/turn-cost.mjs`）              | 脚下 ⚡ 角标，实时单次速度 + 收工轮汇总（M 后新增） | P1     | M    | [x]  |
 
 ## 4. P0 — 手感与正确性

@@ -5,8 +5,7 @@
         "hooks": [
           {
             "type": "process",
-            "command": "cmd.exe",
-            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "command": "${ZCODE_PLUGIN_ROOT}\\zcode-pet-hook.exe",
             "timeoutMs": 2500
           }
         ]
@@ -17,8 +16,7 @@
         "hooks": [
           {
             "type": "process",
-            "command": "cmd.exe",
-            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "command": "${ZCODE_PLUGIN_ROOT}\\zcode-pet-hook.exe",
             "timeoutMs": 2500
           }
         ]
@@ -29,8 +27,7 @@
         "hooks": [
           {
             "type": "process",
-            "command": "cmd.exe",
-            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "command": "${ZCODE_PLUGIN_ROOT}\\zcode-pet-hook.exe",
             "timeoutMs": 2500
           }
         ]
@@ -41,8 +38,7 @@
         "hooks": [
           {
             "type": "process",
-            "command": "cmd.exe",
-            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "command": "${ZCODE_PLUGIN_ROOT}\\zcode-pet-hook.exe",
             "timeoutMs": 2500
           }
         ]
@@ -53,8 +49,7 @@
         "hooks": [
           {
             "type": "process",
-            "command": "cmd.exe",
-            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "command": "${ZCODE_PLUGIN_ROOT}\\zcode-pet-hook.exe",
             "timeoutMs": 2500
           }
         ]
@@ -65,8 +60,7 @@
         "hooks": [
           {
             "type": "process",
-            "command": "cmd.exe",
-            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "command": "${ZCODE_PLUGIN_ROOT}\\zcode-pet-hook.exe",
             "timeoutMs": 2500
           }
         ]
@@ -77,8 +71,7 @@
         "hooks": [
           {
             "type": "process",
-            "command": "cmd.exe",
-            "args": ["/c", "${ZCODE_PLUGIN_ROOT}\\hooks\\notify.cmd"],
+            "command": "${ZCODE_PLUGIN_ROOT}\\zcode-pet-hook.exe",
             "timeoutMs": 2500
           }
         ]
