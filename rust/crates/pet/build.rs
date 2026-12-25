@@ -8,6 +8,14 @@ fn main() {
     println!("cargo:rerun-if-changed=../../../assets/icon.ico");
     #[cfg(windows)]
     {
+        // 进程内 VP9 解码的静态库（libvpx 1.16.0，BSD-3，来源与重建配方见
+        // lib/THIRD_PARTY.md 与 assets/ffmpeg/README.md §1）。MSVC x64 构建。
+        // vpx.lib 全量编译（含编码器），链接器按对象粒度只拉解码用到的对象。
+        println!("cargo:rerun-if-changed=lib/vpx.lib");
+        let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+        println!("cargo:rustc-link-search=native={manifest}/lib");
+        println!("cargo:rustc-link-lib=static=vpx");
+
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../../assets/icon.ico");
         res.set("FileDescription", "ZCode Pet");

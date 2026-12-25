@@ -8,8 +8,8 @@
 //!
 //! 渲染：透明根窗（egui 0.38 `App::ui`），画面 = 视频盒（朝向镜像贴视频层、挤压只缩
 //! 视频层）→ 气泡（水平居中、贴舞台顶）→ 速度角标（脚下）→ 自绘右键菜单浮层。
-//! 命中/穿透：WM_NCHITTEST 子类化 + 物理像素命中框（platform.rs）；`inputBusy`
-//! （拖拽/菜单）期间整窗可交互。
+//! 命中/穿透：主通道是 WS_EX_LAYERED|WS_EX_TRANSPARENT 每帧按「光标在命中框内 or
+//! inputBusy」切换（跨进程有效；WM_NCHITTEST 子类化留作同线程兜底，详见 platform.rs 头注）。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -65,6 +65,7 @@ pub fn run() -> Result<(), String> {
     let root = find_root_dir()?;
     crate::video::set_app_root(&root);
     let user_data = user_data_dir();
+    crate::trace::set_file(&user_data.join("trace.log"));
     crate::services::log::init(&user_data, crate::services::log::env_disabled());
     // 旧版本插件缓存清扫（ZCode 按版本各缓存一份且不删；只清比自己旧的同级目录）
     if let Ok(exe) = std::env::current_exe() {
@@ -85,14 +86,12 @@ pub fn run() -> Result<(), String> {
     stage.set_menu_actions(assets.user_anims());
     let now = Instant::now();
     stage.enter_idle(now);
+    crate::trace::mark("配置+几何+素材清单 就绪");
 
     let worker = DecoderWorker::spawn();
 
-    // 用量监听（后台线程只读轮询 ZCode 用量库；样本经 mpsc 进 UI）
+    // 用量监听通道先建（便宜），线程延后到首帧之后拉起（Step 5 冷启动）
     let (usage_tx, usage_rx) = std::sync::mpsc::channel::<TokenSpeedSample>();
-    let usage = UsageWatcher::start(move |s| {
-        let _ = usage_tx.send(s);
-    });
 
     // 桥：事件/点播进 mpsc；/state 读共享快照
     let (event_tx, event_rx) = std::sync::mpsc::channel::<(ZCodeHookEvent, Value)>();
@@ -102,6 +101,9 @@ pub fn run() -> Result<(), String> {
     let hooks = BridgeHooks {
         on_event: Box::new(move |ev, payload| {
             let _ = event_tx.send((ev, payload));
+            // 挂起期间（隐藏/锁屏）主循环不排帧：桥事件要主动唤醒一帧消费，
+            // /state 快照才保持新鲜
+            crate::platform::wake_ui();
         }),
         // `/state` 始终带上 lifecycle（是否绑定 ZCode、当前绑到的 PID）——即使快照还没就绪，
         // 与原 Electron 版 status() 同口径（排查「为什么桌宠没跟着退出」）。
@@ -122,17 +124,24 @@ pub fn run() -> Result<(), String> {
             }
             Some(base)
         }),
-        act: Box::new(move |action| act_tx.send(action.to_string()).is_ok()),
+        act: Box::new(move |action| {
+            let ok = act_tx.send(action.to_string()).is_ok();
+            crate::platform::wake_ui();
+            ok
+        }),
     };
     let bridge = BridgeServer::start(hooks)?;
     let _ = bridge.addr();
+    crate::trace::mark("解码 worker+用量+桥 就绪");
 
     let zcode_exe = tray::detect_zcode_exe(&cfg.zcode_exe);
-    let tray = Tray::new(
-        &stage.menu_actions,
-        zcode_exe.is_some(),
-        tray::load_tray_icon(&root),
-    );
+    let pending = PendingInit {
+        usage_tx,
+        menu_actions: stage.menu_actions.clone(),
+        zcode_found: zcode_exe.is_some(),
+        icon: tray::load_tray_icon(&root),
+    };
+    crate::trace::mark("托盘/用量 延后到首帧后");
     let shot = ShotState::from_env();
     let settings_shot = SettingsShot::from_env();
     let shot_mode = settings_shot.is_some();
@@ -161,12 +170,14 @@ pub fn run() -> Result<(), String> {
         last_tick: now,
         settings: settings_state,
         usage_rx,
-        usage,
-        tray,
+        usage: None,
+        tray: None,
         zcode_exe,
         visible: true,
         show_requested: show_requested.clone(),
         shot,
+        trace_ui_marked: 0,
+        pending_init: Some(pending),
     };
     let mut app = app;
     app.say_status_bubble(now);
@@ -179,11 +190,12 @@ pub fn run() -> Result<(), String> {
 
     let (wx, wy) = app.stage.window_pos();
     let (ww, wh) = app.stage.window_size();
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("zcode-pet")
             .with_transparent(true)
             .with_decorations(false)
+            .with_resizable(false)
             .with_always_on_top()
             .with_taskbar(false)
             .with_active(false)
@@ -192,7 +204,24 @@ pub fn run() -> Result<(), String> {
             .with_position(egui::pos2(wx as f32, wy as f32)),
         ..Default::default()
     };
+    // 30fps 节奏由 request_repaint_after 驱动，不再叠一层 GL 垂直同步限帧
+    // （DWM 合成侧已有同步；避免帧截止时间与 vblank 对齐造成抖动/掉帧）。
+    options.glow_options.vsync = false;
+    // ---- 呈现后端 POC（Step 3）：ZCODE_PET_RENDERER=glow|wgpu 同一 exe 内 A/B ----
+    // wgpu 路径同样关垂直同步（present mode 与 glow vsync=false 对齐，才可比）。
+    #[cfg(feature = "wgpu")]
+    {
+        options.renderer = match std::env::var("ZCODE_PET_RENDERER").as_deref() {
+            Ok("wgpu") => eframe::Renderer::Wgpu,
+            _ => eframe::Renderer::Glow,
+        };
+        if options.renderer == eframe::Renderer::Wgpu {
+            options.wgpu_options.surface.present_mode =
+                eframe::egui_wgpu::wgpu::PresentMode::AutoNoVsync;
+        }
+    }
     let show_flag_for_listener = show_requested.clone();
+    crate::trace::mark("run_native 前（窗口/GL 上下文创建未计）");
     let r = eframe::run_native(
         "zcode-pet",
         options,
@@ -207,6 +236,9 @@ pub fn run() -> Result<(), String> {
             }
             // 单实例唤起监听：二实例置位命名事件 → 后台线程置 flag + 唤醒重绘
             platform::spawn_show_listener(cc.egui_ctx.clone(), show_flag_for_listener);
+            // 挂起降载的唤醒通道：托盘泵/桥线程/wndproc 都靠这个上下文点重绘
+            platform::set_egui_context(cc.egui_ctx.clone());
+            crate::trace::mark("GL 上下文+字体+Win32 补丁 就绪");
             Ok(Box::new(app))
         }),
     );
@@ -297,7 +329,8 @@ struct PetApp {
     /// 设置窗共享状态（deferred viewport 回调与主循环共用，见 settings.rs）
     settings: Arc<Mutex<SettingsWindow>>,
     usage_rx: Receiver<TokenSpeedSample>,
-    usage: UsageWatcher,
+    /// 用量监听延后到首帧之后启动（线程 + SQLite 打开不占冷启动路径）
+    usage: Option<UsageWatcher>,
     assets: UserAssets,
     tray: Option<Tray>,
     zcode_exe: Option<PathBuf>,
@@ -305,6 +338,18 @@ struct PetApp {
     /// 单实例唤起请求（二实例 signal → 监听线程置位 → 主循环显示窗口）
     show_requested: Arc<AtomicBool>,
     shot: ShotState,
+    /// ZCODE_PET_TRACE 首帧打点阶段：0=未进 ui，1=已进未渲染，2=完成
+    trace_ui_marked: u8,
+    /// 首帧后初始化的数据包（托盘 + 用量监听延后启动，Step 5 冷启动 −20ms）
+    pending_init: Option<PendingInit>,
+}
+
+/// 首帧后才消费的初始化数据（Tray::new 同步建菜单 ~20ms；UsageWatcher 开 SQLite）。
+struct PendingInit {
+    usage_tx: std::sync::mpsc::Sender<TokenSpeedSample>,
+    menu_actions: Vec<zcode_pet_core::actions::MergedAction>,
+    zcode_found: bool,
+    icon: tray_icon::Icon,
 }
 
 /// 开发自检截图（ZCODE_PET_SHOT / ZCODE_PET_SHOT_EVENT，原 main/index.ts 同款语义）：
@@ -427,10 +472,11 @@ impl PetApp {
     // ---------- ZCode 事件路由（renderer.ts onZcodeEvent 的移植） ----------
 
     fn handle_zcode_event(&mut self, event: ZCodeHookEvent, payload: Value, now: Instant) {
-        if event == ZCodeHookEvent::Stop {
-            // 收工定格少等最多一个轮询周期
-            self.usage.poke();
-        }
+        if event == ZCodeHookEvent::Stop
+            && let Some(usage) = &self.usage {
+                // 收工定格少等最多一个轮询周期（用量线程未起时忽略——首帧前无 Stop）
+                usage.poke();
+            }
         let prev = self.status.state;
         let pl = ZCodeHookPayload::from_json(&payload);
         self.status = reduce_event(&self.status, event, &pl, self.now_ms());
@@ -911,6 +957,13 @@ impl PetApp {
                     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(x as f32, y as f32)));
                 }
                 crate::stage::Command::Decode { anim, once, generation } => {
+                    if generation != self.stage.play_token {
+                        // 过期世代直接丢：挂起期间（隐藏/锁屏）事件仍会走 stage.play 把
+                        // Decode 压进 commands 而 drain_commands 不跑，恢复时这里会攒着
+                        // 一串旧请求——全派发的话 worker 得逐个开解码器（回落路径还是
+                        // spawn ffmpeg），最新一段的首帧被排在队尾（实测恢复可卡 0.5-2s）。
+                        continue;
+                    }
                     let Some(path) = self.anim_path(&anim) else {
                         eprintln!(
                             "[zcode-pet] 动画素材缺失：{anim}（散装/套件/内置都查过）"
@@ -928,17 +981,86 @@ impl PetApp {
                 crate::stage::Command::SaveFacing(f) => self.store.set_facing(f, now),
                 crate::stage::Command::OpenSettings => self.open_settings_to(None),
                 crate::stage::Command::HideWindow => {
+                    // visible 与窗口实际状态保持一致：挂起判定读它，漏改会「隐藏了还在烧 CPU」
+                    self.visible = false;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                 }
             }
         }
     }
 
+    // ---------- 轻事件消费（挂起帧与完整帧共用） ----------
+
+    /// 桥事件 / /act 点播 / 托盘 / 用量样本——挂起期间也要消费的部分：
+    /// /state 快照保持新鲜、托盘「显示我」能穿过挂起、收工样本不丢。
+    /// 显示热插拔 / 设置 ops / 输入 / 舞台 / 渲染不在内（只属于完整帧）。
+    fn consume_light(&mut self, ctx: &Context, now: Instant) {
+        // 1) 桥事件
+        let events: Vec<(ZCodeHookEvent, Value)> = self.event_rx.try_iter().collect();
+        for (ev, payload) in events {
+            self.handle_zcode_event(ev, payload, now);
+        }
+        // 2) /act 点播
+        let acts: Vec<String> = self.act_rx.try_iter().collect();
+        for a in acts {
+            self.handle_act(a, now);
+        }
+        // 2.2) 托盘事件
+        let tray_events = tray::poll_events();
+        for ev in tray_events {
+            self.handle_tray_event(ctx, ev, now);
+        }
+        // 2.5) 用量样本（live/final 门控与渲染端 token-speed 逻辑同款）
+        let samples: Vec<TokenSpeedSample> = self.usage_rx.try_iter().collect();
+        for s in samples {
+            match s.phase {
+                TokenSpeedPhase::Final => self.final_sample = Some(s),
+                TokenSpeedPhase::Live => {
+                    if let Some(f) = &self.final_sample
+                        && f.turn_key != s.turn_key {
+                            self.final_sample = None;
+                        }
+                    self.live_sample = Some(s);
+                }
+            }
+            self.update_speed_badge();
+            self.report_status();
+        }
+    }
+
     // ---------- 帧消费（PTS 节拍） ----------
+
+    /// 空闲降帧判定：纯静止循环才降（performance.idleFps）。转身/漫游/点播动画、
+    /// 气泡、菜单、拖拽、抛掷、挤压一律排除——这些动作快或有交互，降帧肉眼可见。
+    /// 状态用「非进行中/等待态」（Idle/Done/Error）而不是只认 Idle：reduce_event 没有
+    /// Done→Idle 转换，一轮 Stop 后 state 一直停在 Done（出错停在 Error），而那段时间
+    /// 播的正是空闲链——只认 Idle 会让真实使用里最长的空闲段（等用户下一句话）拿不到
+    /// 降帧。Done 的 once 段与气泡由 `!once` / `!bubble.visible` 另行排除。
+    fn is_idle_loop(&self) -> bool {
+        idle_eligible_state(self.status.state)
+            && !self.stage.work_mode
+            && !self.stage.once
+            && !self.stage.bubble.visible
+            && self.stage.menu.is_none()
+            && !self.stage.drag.dragging
+            && self.stage.throw.is_none()
+            && self.stage.squash.is_none()
+            && self.stage.wander.is_none()
+    }
 
     fn consume_frames(&mut self, ctx: &Context, now: Instant) -> bool {
         let due = self.next_frame_at.is_none_or(|t| now >= t);
         if !due {
+            return false;
+        }
+        let idle = self.is_idle_loop();
+        // 空闲降帧第一半：环没满就先不消费（8ms 后再看）。worker 在环满时阻塞等空位，
+        // 这样解码速率**精确**贴住显示速率——不能「排空到最新帧」：那会让 worker 每
+        // 42ms 全速补 4 帧（实测 ffmpeg 反而冲到 ~45% 单核，比不降帧还贵）。
+        // 门本身在 ready_for_idle 里：ended/error 时必须放行（否则错误永远不 pop，
+        // 循环素材出错会定格在最后一帧 + 8ms 重试空转）。
+        if idle && !self.worker.ring.ready_for_idle() {
+            self.next_frame_at = Some(now + Duration::from_millis(8));
             return false;
         }
         let (gen_id, frame, ended, err) = self.worker.ring.pop();
@@ -954,11 +1076,22 @@ impl PetApp {
         if let Some(f) = frame {
             let img = ColorImage::from_rgba_premultiplied([f.width, f.height], &f.rgba);
             match &mut self.texture {
-                Some(h) => h.set(img, egui::TextureOptions::LINEAR),
-                None => self.texture = Some(ctx.load_texture("pet", img, egui::TextureOptions::LINEAR)),
+                // 首帧建全尺寸纹理；之后用 set_partial → glTexSubImage2D 原位替换像素，
+                // 避免每帧 glTexImage2D 重新分配 0.92MB 纹理存储。
+                Some(h) => h.set_partial([0, 0], img, egui::TextureOptions::LINEAR),
+                None => {
+                    crate::trace::mark("首张解码帧上屏");
+                    self.texture = Some(ctx.load_texture("pet", img, egui::TextureOptions::LINEAR));
+                }
             }
             self.last_frame_at = Some(now);
-            self.next_frame_at = Some(now + Duration::from_millis(f.duration_ms));
+            // 空闲时按 idleFps 拉长展示间隔（不小于素材帧间隔）；其余按 PTS 原速
+            let advance = if idle {
+                idle_frame_interval(self.stage.cfg.performance.idle_fps, f.duration_ms)
+            } else {
+                Duration::from_millis(f.duration_ms)
+            };
+            self.next_frame_at = Some(now + advance);
             return true;
         }
         if ended && self.stage.once {
@@ -966,6 +1099,13 @@ impl PetApp {
             self.stage.last_frame_at = None;
             self.stage.on_anim_ended(&mut self.rng, now);
             self.next_frame_at = None;
+            return false;
+        }
+        if frame.is_none() {
+            // 环空且未 EOF（解码跟不上 / 换段 spawn gap）：4ms 后再取。不设的话
+            // next_frame_at 停在过去 → request_repaint_after(0) 整帧空转（换段
+            // ffmpeg 冷启动 gap 实测 ~500ms，等于免费烧了半秒 CPU）。
+            self.next_frame_at = Some(now + Duration::from_millis(4));
         }
         false
     }
@@ -1248,6 +1388,10 @@ impl eframe::App for PetApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
+        if self.trace_ui_marked == 0 {
+            self.trace_ui_marked = 1;
+            crate::trace::mark("首帧 ui 进入");
+        }
         // ---- 单实例唤起：二实例请求显示桌宠（原 second-instance → show()）----
         if self.show_requested.swap(false, Ordering::SeqCst) {
             self.visible = true;
@@ -1286,45 +1430,42 @@ impl eframe::App for PetApp {
                 });
             }
         }
+        // ---- 挂起降载：窗口隐藏（托盘「隐藏我」）或系统挂起（锁屏/会话断开/熄屏）时，
+        // 跳过舞台推进/解码消费/绘制且**不排下一帧**——恢复只能靠 wake_ui（托盘泵线程/
+        // 桥线程/wndproc 的 resume 事件）。轻事件仍在本帧消费（/state 新鲜、托盘可唤醒）；
+        // 设置窗开着时不挂起（它是独立 viewport，ops 队列靠主循环排水）。
+        // 实测基线：隐藏后旧实现仍 ~13% 单核（pet 7.8% + ffmpeg 5.2%），这里归零。
+        let settings_open = self.settings.lock().map(|s| s.open).unwrap_or(false);
+        if is_suspended(
+            self.visible,
+            platform::window_visible(),
+            platform::suspended_by_system(),
+            settings_open,
+        ) {
+            self.consume_light(&ctx, now);
+            let settings_open = self.settings.lock().map(|s| s.open).unwrap_or(false);
+            if is_suspended(
+                self.visible,
+                platform::window_visible(),
+                platform::suspended_by_system(),
+                settings_open,
+            ) {
+                return; // 保持挂起：不 request_repaint_after，事件循环睡到下一个 wake
+            }
+            // 同帧被唤醒（典型：托盘「显示我」）→ 落进下面的完整帧
+        }
+
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
 
-        // 命中框/输入忙碌同步给 Win32 子类化
+        // 命中框/交互态同步给 Win32 子类化与样式（穿透切换 + 样式兜底）
         let hit = self.stage.hit_rect();
         platform::set_hit_box_phys(hit.x, hit.y, hit.width, hit.height, ctx.pixels_per_point());
-        platform::set_input_busy(self.stage.input_busy());
+        let cursor_inside = platform::cursor_in_rect(&ctx, hit);
+        platform::sync_pointer_state(cursor_inside, self.stage.input_busy());
 
-        // 1) 桥事件
-        let events: Vec<(ZCodeHookEvent, Value)> = self.event_rx.try_iter().collect();
-        for (ev, payload) in events {
-            self.handle_zcode_event(ev, payload, now);
-        }
-        // 2) /act 点播
-        let acts: Vec<String> = self.act_rx.try_iter().collect();
-        for a in acts {
-            self.handle_act(a, now);
-        }
-        // 2.2) 托盘事件
-        let tray_events = tray::poll_events();
-        for ev in tray_events {
-            self.handle_tray_event(&ctx, ev, now);
-        }
-        // 2.5) 用量样本（live/final 门控与渲染端 token-speed 逻辑同款）
-        let samples: Vec<TokenSpeedSample> = self.usage_rx.try_iter().collect();
-        for s in samples {
-            match s.phase {
-                TokenSpeedPhase::Final => self.final_sample = Some(s),
-                TokenSpeedPhase::Live => {
-                    if let Some(f) = &self.final_sample
-                        && f.turn_key != s.turn_key {
-                            self.final_sample = None;
-                        }
-                    self.live_sample = Some(s);
-                }
-            }
-            self.update_speed_badge();
-            self.report_status();
-        }
+        // 1-2.5) 轻事件消费（桥 / 点播 / 托盘 / 用量）
+        self.consume_light(&ctx, now);
         // 2.7) 显示热插拔（WM_DISPLAYCHANGE）：重算几何并夹回
         if platform::take_display_changed() {
             self.stage.update_geometry(platform::enumerate_displays());
@@ -1352,6 +1493,18 @@ impl eframe::App for PetApp {
 
         // 8) 渲染
         self.draw(ui, now);
+        if self.trace_ui_marked == 1 {
+            // 首帧渲染完成：现在才做托盘 + 用量监听（数据在 pending_init，
+            // 冷启动路径因此少 ~20ms 同步初始化，窗口更早出现）
+            crate::trace::mark("首帧渲染完成");
+            self.trace_ui_marked = 2;
+            if let Some(init) = self.pending_init.take() {
+                self.usage = Some(UsageWatcher::start(move |s| {
+                    let _ = init.usage_tx.send(s);
+                }));
+                self.tray = Tray::new(&init.menu_actions, init.zcode_found, init.icon);
+            }
+        }
 
         // 9) 设置窗（第二 viewport）：open=false 时不挂，egui 自动回收窗口
         self.present_settings(&ctx);
@@ -1390,6 +1543,20 @@ impl eframe::App for PetApp {
     }
 }
 
+/// 空闲降帧允许的状态：非进行中/等待态（`is_sticky_state` 的反面 = Idle / Done / Error；
+/// 后两者是持久终态，动画播完 once 段后回空闲链）。
+fn idle_eligible_state(state: WorkState) -> bool {
+    !is_sticky_state(state)
+}
+
+/// 空闲降帧的一帧展示间隔：idleFps → ms，下限是素材帧间隔（30fps → 33ms）。
+/// 取整用 round 不用 ceil：ceil(1000/30)=34ms 会让「idleFps=30 不降帧」变成 29.4fps；
+/// round 下 30→33ms 与素材帧时长一致，31..60 被 max 拉回 33ms（不加速、不降帧）。
+fn idle_frame_interval(idle_fps: u32, frame_ms: u64) -> Duration {
+    let ms = (1000.0 / idle_fps.max(1) as f64).round() as u64;
+    Duration::from_millis(ms).max(Duration::from_millis(frame_ms))
+}
+
 fn label_for(anim: &str, actions: &[zcode_pet_core::actions::MergedAction]) -> String {
     if let Some(a) = actions.iter().find(|a| a.anim == anim) {
         return a.label.clone();
@@ -1398,6 +1565,14 @@ fn label_for(anim: &str, actions: &[zcode_pet_core::actions::MergedAction]) -> S
         return l.to_string();
     }
     anim.to_string()
+}
+
+/// 挂起判定（纯函数，可测）：窗口不可见（托盘「隐藏我」或外部隐藏——`window_visible`
+/// 读真实窗口态兜底）或系统挂起（锁屏/会话断开/熄屏）时整体暂停渲染与解码；
+/// 设置窗开着时例外——它是独立 viewport，ops 队列靠主循环排水，挂起会让设置页按钮
+/// 「点了没反应」。
+fn is_suspended(visible: bool, window_visible: bool, sys_suspended: bool, settings_open: bool) -> bool {
+    (sys_suspended || !visible || !window_visible) && !settings_open
 }
 
 /// 内嵌中文字体：上首软糖体（GB2312 全集 6763 汉字 + ASCII + 标点，4.1MB）。
@@ -1426,4 +1601,47 @@ fn install_fonts(cc: &eframe::CreationContext<'_>) {
         list.insert(0, "ruantang".into());
     }
     cc.egui_ctx.set_fonts(fonts);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{idle_eligible_state, idle_frame_interval, is_suspended};
+    use std::time::Duration;
+
+    #[test]
+    fn 空闲降帧的状态门槛_idle_done_error_允许_进行中不降() {
+        use zcode_pet_core::types::WorkState;
+        // 契约：只有「进行中/等待」的 sticky 状态不降帧；Done/Error 是持久终态（reduce_event
+        // 没有 Done→Idle 转换），动画已回空闲链 → 必须允许降帧，否则真实空闲段拿不到 24fps。
+        for s in [WorkState::Idle, WorkState::Done, WorkState::Error] {
+            assert!(idle_eligible_state(s), "{s:?} 应允许空闲降帧");
+        }
+        for s in [WorkState::Thinking, WorkState::Working, WorkState::Result, WorkState::Waiting] {
+            assert!(!idle_eligible_state(s), "{s:?} 进行中/等待态不降帧");
+        }
+    }
+
+    #[test]
+    fn 空闲帧间隔_idle_fps_到展示间隔() {
+        assert_eq!(idle_frame_interval(24, 33), Duration::from_millis(42), "24fps → 42ms");
+        assert_eq!(
+            idle_frame_interval(30, 33),
+            Duration::from_millis(33),
+            "idleFps=30 即不降帧：必须正好 33ms（ceil 会给出 34ms ≈ 29.4fps）"
+        );
+        assert_eq!(idle_frame_interval(60, 33), Duration::from_millis(33), "超素材帧率不快于 30fps");
+        assert_eq!(idle_frame_interval(10, 33), Duration::from_millis(100), "下限 10fps → 100ms");
+        assert_eq!(idle_frame_interval(0, 33), Duration::from_secs(1), "非法 0 被 max(1) 兜住");
+    }
+
+    #[test]
+    fn 挂起判定_隐藏与系统挂起_设置窗开着不挂() {
+        assert!(is_suspended(false, true, false, false), "托盘隐藏 → 挂起");
+        assert!(is_suspended(true, false, false, false), "外部隐藏（真实窗口态）→ 挂起");
+        assert!(is_suspended(true, true, true, false), "锁屏/熄屏 → 挂起");
+        assert!(is_suspended(false, false, true, false), "隐藏+锁屏 → 挂起");
+        assert!(!is_suspended(true, true, false, false), "可见且系统正常 → 不挂");
+        assert!(!is_suspended(false, false, true, true), "设置窗开着 → 不挂（ops 要排水）");
+        assert!(!is_suspended(false, false, false, true), "隐藏但设置窗开着 → 不挂");
+    }
 }

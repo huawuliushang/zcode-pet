@@ -526,6 +526,13 @@ weights|texts|zcode>`：打开设置窗 900ms 后 `request_screenshot` 写 PNG �
   定位与回落（pet 测试 51）。
 - 真机验证：运行桌宠时子进程 `ffmpeg.exe` 路径确为 `assets/ffmpeg/ffmpeg.exe`；
   `ZCODE_PET_SHOT` 自检链（带事件→气泡/动画）通过，输出截图正常。
+- **ffmpeg 同日升级 9.1（2026-12-24 晚）**：7.1.1 → 9.1（源码 `ffmpeg-9.1.tar.xz`，
+  sha256 `1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433`）；裁剪参数不变，
+  9.1 的 MSVC configure 已自行置空 `CCDEP/CXXDEP/ASDEP/HOSTCCDEP`，只需把 `SRC_PATH/SRC_LINK`
+  与 Makefile include 改成 `D:/...` 路径。产物 **3.61MB**（7.1.1 为 2.86MB，+0.75MB；
+  libvpx 1.16 未换）。实测 90 帧/150 帧/320 帧（含 `-stream_loop -1` 跨循环）输出与 7.1.1
+  **逐字节一致**，解码速度持平（含子进程启动 ≈1.7ms/帧）；升级只为跟进版本维护/安全修复，
+  对性能/CPU 无可见收益。
 
 **Phase 5/6 完成记录（2026-12-24，同日收尾）**：
 
@@ -539,15 +546,15 @@ weights|texts|zcode>`：打开设置窗 900ms 后 `request_screenshot` 写 PNG �
   的 `hook` 子命令保留备用。winresource 编译期嵌图标（`assets/icon.ico`←logo-glm.png）+
   版本信息 0.3.0；托盘改用 logo-glm.png（失败回落占位圆点）。
 - **打包瘦身**：`build:plugin` 重写 = `zcode-pet.exe`(11.85MB) + `zcode-pet-hook.exe`(0.28MB)
-  - 插件清单/命令/hooks + `assets/{config.default.jsonc,webm(15.8MB),ffmpeg(2.86MB)}` =
-    **30.1MB**（Electron 版 ~380MB）。删除 `src/`、`tsconfig.json`、`lib/`、Electron 依赖
+  - 插件清单/命令/hooks + `assets/{config.default.jsonc,webm(15.8MB),ffmpeg(3.61MB)}` =
+    **30.8MB**（Electron 版 ~380MB）。删除 `src/`、`tsconfig.json`、`lib/`、Electron 依赖
     （package.json 仅剩 prettier）、brand-electron/build.mjs/copy-hook/convert-webp、
     notify.mjs/cmd/launch.cmd；新增 `scripts/{build-rust,start,verify}.mjs`；check-assets 改
     纯 JS（不依赖 tsc）；clean-plugin-cache 内置 semver 比较；`/state` 补 `lifecycle:{bound,
 ownerPid}`（watchdog 共享 AtomicI64，语义同原 TS）；旧版本插件缓存自动清理接入启动
     （services/plugin_cache.rs；实测清掉 0.2.8，0.2.7 被 ZCode 客户端锁 asar → WARN 下次重试）；
     版本 bump 0.3.0（plugin.json / package.json / Cargo workspace）。
-- **实机切换**：dev 市场产物 `../plugins/zcode-pet`（30.1MB）→ 复制到
+- **实机切换**：dev 市场产物 `../plugins/zcode-pet`（30.8MB）→ 复制到
   `~/.zcode/cli/plugins/cache/dev-pet-9d9b4b27/zcode-pet/0.3.0`，更新 `installed_plugins.json`
   （version/installPath/updatedAt/cacheTransactionId，备份 `.zcode-pet.bak`）与 dev 市场
   `marketplace.json`（原 GBK 乱码+版本 0.2.7 一并修正）。旧版 Electron 实现保留在 git 历史。
@@ -566,7 +573,7 @@ ownerPid}`（watchdog 共享 AtomicI64，语义同原 TS）；旧版本插件缓
 
 | 指标                      | Electron 0.2.7/0.2.8             | Rust 0.3.0（cache 实测）                                                |
 | ------------------------- | -------------------------------- | ----------------------------------------------------------------------- |
-| 插件目录体积              | ~380MB（含 Electron runtime）    | **30.1MB**（exe 12.1 + assets 18.7）                                    |
+| 插件目录体积              | ~380MB（含 Electron runtime）    | **30.8MB**（exe 12.1 + assets 19.4，含 FFmpeg 9.1 3.61MB）              |
 | 内存（任务管理器内存）    | 200-300MB                        | **76-83MB**（scale 70：80.3；100：82.6；早前 76.5-79.1；门禁 ≤100）     |
 | WS64（含 AMD GL 驱动）    | —                                | 104-110MB（驱动共享页 ~69MB，非私有判据）                               |
 | hook 延迟（含 node 拉起） | ~100ms+（Electron-as-Node 冷启） | **p50 18.0ms / p95 38.1ms**（hook 自身 ~4ms；40 次 0 异常）             |
@@ -578,6 +585,99 @@ ownerPid}`（watchdog 共享 AtomicI64，语义同原 TS）；旧版本插件缓
 与 egui/托盘初始化；hook 热路径已由独立小 exe 解决）；0.2.7 旧缓存因 ZCode 锁 asar 待下次
 启动自动重试；多屏异 DPI 矩阵/真机拖拽抛掷手感等人工交互项仅靠单测（186 项）+ 自检截图
 覆盖，无显示器环境未补自动化；rustfmt 组件未安装，clippy 已入 verify。
+
+---
+
+## 性能优化轮（2026-12-25，0.3.0 → 0.3.1）
+
+审计驱动的一轮优化（度量先行：新增 `scripts/perf-sample.mjs` 采样器与
+`ZCODE_PET_TRACE=1` 启动/解码打点，输出 `<userData>/trace.log`）。基线与成果
+（4K@200%，单核 % 口径，任务管理器「内存」= 私有工作集；同一台 Ryzen 7 5800H）：
+
+| 场景                    | 0.3.0 基线                           | 0.3.1                       | 说明                            |
+| ----------------------- | ------------------------------------ | --------------------------- | ------------------------------- |
+| 可见·搬砖（30fps）      | pet 25.9% + ffmpeg 10.3% = **36.2%** | pet **30.3%**（单进程）     | 进程内解码后总账 −16%           |
+| 可见·空闲（24fps 降帧） | pet 24.0% + ffmpeg 8.5% = **32.5%**  | pet **28.7%**（空闲链平均） | 纯静止段 24fps                  |
+| **托盘隐藏**            | pet 7.8% + ffmpeg 5.2% = **13.0%**   | **0.0%**                    | 挂起门：渲染+解码+排帧全停      |
+| 锁屏/熄屏               | 同上（无处理）                       | **≈0.0%**                   | WTS 会话通知 + 电源显示状态通知 |
+| 内存（私有提交合计）    | 98 + 23.6 = **121.6MB**              | **104.6MB**                 | ffmpeg 子进程（~23MB）消失      |
+| 窗口出现→首张动画帧     | +160-520ms（ffmpeg spawn）           | **≈19ms**                   | 进程内解码                      |
+| 换动画段空转            | request_repaint_after(0) ~500ms      | 8ms 重试上限                | 环空且未 EOF 的节拍兜底         |
+| 插件包体                | 30.8MB                               | 30.8MB（exe 13.1MB）        | ffmpeg.exe 本期保留作回落       |
+
+各项内容：
+
+1. **挂起降载（2a）**：`WM_WTSSESSION_CHANGE`（锁屏/会话断开）与
+   `WM_POWERBROADCAST(GUID_CONSOLE_DISPLAY_STATE)`（熄屏）置挂起标志；ui() 见
+   挂起只消费轻事件（桥/act/托盘/用量，/state 保持新鲜）且**不排下一帧**，恢复靠
+   `wake_ui()`（wndproc resume、托盘阻塞泵线程、桥线程）。托盘事件从每帧
+   try_recv 改为两条阻塞泵线程 + 本地队列（挂起后主循环不醒，必须主动唤醒）。
+   挂起判定读真实窗口态（`IsWindowVisible && !IsIconic`）兜底外部隐藏
+   （ShowWindow/Win+D）；设置窗开着时例外（独立 viewport 的 ops 队列靠主循环排水）。
+   挂起期间解码 worker 阻塞在帧环 Condvar、ffmpeg 阻塞在管道写——天然零 CPU。
+2. **空闲降帧 24fps（2b）**：配置 `performance.idleFps`（10-60，默认 24），
+   纯空闲循环（无搬砖/气泡/菜单/拖拽/抛掷/挤压/漫游）降到 idleFps；实现是
+   「环未满不消费」（worker 阻塞在环满），解码速率精确贴住显示速率——注意
+   **不能**「排空到最新帧」：那会让 worker 每 42ms 全速补 4 帧，ffmpeg 反而冲到
+   ~45% 单核（实测教训）。设置页「尺寸与位置」加空闲帧率滑杆。
+3. **TURN_SQL rowid 候选（2c）**：与 CALL_SQL 同构（`ORDER BY rowid DESC LIMIT 64`
+   子查询再按完成时间取最新），单测钉回填乱序语义。
+4. **呈现后端 POC（Step 3，决策：不切换）**：同一 exe 内 `ZCODE_PET_RENDERER=glow|wgpu`
+   A/B（`--features wgpu`）。wgpu(DX12) CPU 惊人地好（搬砖 10.3%、可见空闲 **4.4%**，
+   −60~82%），截图平价全过——但**私有提交 379MB（+277MB）**且静置不回落、
+   FXC 编译器/wgpu-GL 后端都救不了，撞穿项目 ≤100MB 内存红线；「去 LAYERED」只省
+   1.8pt 还破坏跨进程穿透。**默认保持 glow**；wgpu 代码保留在 feature 后面
+   （默认构建零成本），上游 wgpu/AMD 驱动后续版本若解决内存即可重测切换。
+5. **libvpx 进程内解码（Step 4）**：`video/webm.rs`（手写 EBML 解析，含 lacing 与
+   BlockAdditional）+ `video/vpx.rs`（手写最小绑定，ABI v12）+ SSE4.1 YUV→预乘 RGBA。
+   解码 1.61ms/帧 + 转换 1.73ms/帧（合计 3.34ms，预算 33ms）；`open_decoder` 默认
+   libvpx，解析失败或 `ZCODE_PET_DECODER=ffmpeg` 回落 ffmpeg 管道（ffmpeg.exe 保留
+   随包）。**门禁测试**：全量 24 段素材 × ffmpeg 路径逐帧对拍——alpha 逐字节相等、
+   RGB ≤2；wave 全片帧数对齐（155=155，superframe 攒队列）；SIMD vs 标量在
+   640×360 合成全域上逐字节一致。踩坑存档：
+   - EBML **ID 保留 marker 位、size 去掉**（同一个 VINT 读法套两者会把 ID 高位抹掉）；
+   - **ffmpeg muxer 写 BlockMore=0xA6 / BlockAdditional=0xA5**，不是规范的
+     0xE6/0xED（ffmpeg-9.1 matroska.h:240,243，自家 demuxer 也只认自己的）——素材
+     全是 ffmpeg 编的，两套 ID 都要收；
+   - VP9-alpha 的 alpha 流是**普通 VP9 帧**（透明度在 Y 平面，planes[3] 恒空）；
+   - 超级帧：一个块载荷可含多个帧单元（wave 155 帧 / 128 块），取「每块最后一帧」
+     会丢帧，必须攒队列逐个返回；
+   - Cluster 在 read_chunk 里要当**透明层**（跳过 end 会吞掉体内所有块）；
+   - swscale 复刻：`cy=(1<<16)*255/219=76309`（整数除法，浮点近似差 3）、系数按
+     cy 重标定（`((crv<<16)+0x8000)/cy`，漏了 chroma 偏 ±12）、表三段共享同一
+     yb0 重填（物理索引要换算回段内）。SIMD 路径注意 `packus_epi32` 只饱和到
+     u16，预乘前必须再 min 255（否则 YUV 越界值直接进预乘，RGB 差 255）。
+6. **启动拆分（Step 5）**：托盘（~20ms）与用量监听延后到首帧之后（`pending_init`），
+   窗口早 ~30ms；`proc→main` 的 165-190ms 是 Defender/磁盘缓存波动（热态仅 ~29ms），
+   不再追；crt-static 与 /MD 编译的 vpx.lib CRT 冲突（LNK4098/4217），收益小已放弃
+   （要静态就得 /MT 重编 libvpx）。GL 上下文+字体 ~190ms 是剩余大头（winit/glutin
+   硬成本），不动。
+7. **磁盘清理**：`rust/target/debug` 6.9GB 已删，dev profile 改
+   `debug="line-tables-only"` 防再涨；ZCode 市场镜像里旧 Electron 快照（app+runtime
+   378MB）已删（市场镜像残留 .zcode-plugin/commands/hooks 共 317KB）。
+8. **已证伪的方向**（留档防重试）：ffmpeg 管道「小块读取」假设不成立（实测 23.9
+   次 read/帧 ≈38KB/次，命名管道大缓冲无收益）；字体压缩（省 2MB 磁盘换 4MB 内存）
+   不值；`settings.rs` 每帧克隆等仅设置页打开时发生，收益可忽略。
+9. **同轮审查修复**（2026-12-25）：① 空闲降帧门改 `FrameRing::ready_for_idle`——
+   环满 **或** `ended`/`error` 才消费（只认环满会把循环素材的解码错误永远挡在环里：
+   `pop` 读不到错误 → `on_anim_ended` 不触发、定格在最后一帧，且每 8ms 重试一次整帧
+   绘制空转；`once` 看门狗不兜循环素材）；② 过期 Decode 合并——`drain_commands` 只派发
+   `generation == play_token` 的请求、`decode_one_inner` 先查世代再 `open_decoder`
+   （挂起期间事件仍会 `stage.play` 把 Decode 压进 `commands`，恢复时不再逐个开解码器
+   把最新一段的首帧挤到队尾）；③ `err_name` 对齐 libvpx 1.16 的 `vpx_codec_err_t`
+   （0..=9；旧表是别家绑定的顺序，会把每个非 0 错误码都报成别的意思）；
+   ④ `idleFps` 间隔改 `round`（`ceil(1000/30)=34ms` 让「30 = 不降帧」成了 29.4fps）；
+   ⑤ `.gitignore` 的 Electron 时代 `lib/` 规则把 `rust/crates/pet/lib/`（vpx.lib 等
+   三个必须入库的文件）一起吞了——补 `!rust/crates/pet/lib/` 例外，否则克隆后链接挂；
+   ⑥ 空闲降帧的状态门槛从「只认 `WorkState::Idle`」改成「非进行中/等待态」
+   （`idle_eligible_state` = `!is_sticky_state` → Idle/Done/Error）——`reduce_event`
+   没有 Done→Idle 转换，一轮 Stop 之后 state 一直停在 Done（出错停在 Error），
+   原判定会让真实使用里**最长的空闲段**（一轮结束等用户下一句）根本拿不到降帧；
+   Done 的 once 段与气泡由 `!once` / `!bubble.visible` 另行排除。verify：pet 65 +
+   core 114 + hook 20 全绿，clippy 0 告警。
+   已知边角（未做）：启动时已锁屏/熄屏感知不到（两个挂起标志只由转换消息置位，
+   启动时已锁屏会在锁屏桌面白跑 30fps 到第一次解锁）；`.gitignore` 之外的旧 dev 市场
+   清单（`D:\git\pet\plugins\marketplace.json` 0.3.0、镜像 0.2.8）已随手同步到 0.3.1。
 
 ---
 
@@ -706,6 +806,38 @@ ownerPid}`（watchdog 共享 AtomicI64，语义同原 TS）；旧版本插件缓
 
 - §6 全部回归项 + 指标对比表留档（任务管理器 RSS、插件目录大小、冷启动计时、hook 延迟）。
 - 保留 master 上的 Electron 版本作为回退路径，确认无阻塞后收尾。
+- **真机回归修复（2026-12-24 晚，0.3.0 上线后）**：
+  - **透明区点击不穿透**：实测 `WM_NCHITTEST` 返回 `HTTRANSPARENT` 只对同线程窗口生效，
+    ZCode 在另一进程仍被桌宠窗口吞点击。改主通道为 `WS_EX_LAYERED | WS_EX_TRANSPARENT`
+    （`WS_EX_LAYERED` 常驻；`WS_EX_TRANSPARENT` 按 `GetCursorPos` 每帧轮询「光标在命中框内
+    or inputBusy」切换；`WM_NCHITTEST` 保留作同线程兜底）。另实测 winit 在自身标志变化时
+    会用 `SetWindowLongW` 重写整份 `GWL_STYLE/GWL_EXSTYLE`（冲掉 `NOACTIVATE|TOOLWINDOW`），
+    故每帧 `sync_pointer_state` 兜底校验样式，缺位即补。
+  - **窗口一周亮线/圆角边框**：winit `decorations(false)` 仍保留 `WS_CAPTION`，Win11 DWM
+    按普通窗画圆角+边框；egui-winit 又对无装饰窗强制 undecorated shadow，winit 在
+    `WM_NCCALCSIZE` 里把客户区上下各挪 1px，顶边再留 1px 线。修法：样式改纯 `WS_POPUP`
+    （去 CAPTION/BORDER/SYSMENU/THICKFRAME/MAX/MIN）+ DWM 关边框/圆角
+    （`DWMWA_BORDER_COLOR=NONE`、`DWMWA_WINDOW_CORNER_PREFERENCE=DONOTROUND`）+
+    子类化拦截 `WM_NCCALCSIZE` 让客户区 = 整窗（实测 GetClientRect == GetWindowRect）；
+    同时补 `.with_resizable(false)` 对齐 Electron `resizable:false`。
+  - **CPU 占用优化（2026-12-24 晚）**：实测（4K@200%、scale 70、working 状态）zcode-pet
+    ~24% 单核 + ffmpeg 子进程 ~5-15% 单核（合计约 2.5% 整机 CPU，16 线程口径）。做了 5 项
+    优化（A/B 同条件 10s 采样：old 24.9% → new 22.9% 单核）：
+    ① `usage.rs` `CALL_SQL` 原 `ORDER BY completed_at DESC` 全表扫描 2.7 万行+排序 ~40ms/2.5s
+    （~2% 单核）→ 先 `ORDER BY rowid DESC LIMIT 512` 候选再按 completed_at 排序，<0.3ms
+    （ZCode 完成时整行插入，27k 行 rowid 与 completed_at 零逆序）；
+    ② `video/mod.rs` 帧环满时 worker 旧 `sleep(2ms)` 轮询（500 次/秒唤醒 ~2%）→ `Condvar`
+    阻塞等 `pop/bump` 唤醒；`premultiply_in_place` 对 `a==0` 透明像素直接清零跳过乘除；
+    ③ 纹理更新 `TextureHandle::set`（`ImageDelta::full` → 每帧 `glTexImage2D` 重分配 0.92MB
+    存储）→ 首帧 `load_texture` + 后续 `set_partial` → `glTexSubImage2D` 原位替换；
+    ④ `glow_options.vsync = false`（30fps 由 `request_repaint_after` 驱动，避免叠一层 vsync
+    等待）；
+    ⑤ 实测剩余大头是 eframe/glow 每帧固定开销（即使空窗 200×200、不绘制不上传纹理也
+    ~16-18% 单核，来自 AMD OpenGL 驱动线程；按帧率线性缩放）。进一步优化方向（未做）：
+    空闲/锁屏时降帧或暂停重绘（30fps→10fps 实测该开销降到 ~6%）、换 wgpu 后端需 POC、
+    缩小窗口外扩区（气泡边距）可省若干百分比。内存："任务管理器 内存"（Working Set -
+    Private）≈73-77MB；WS≈106MB、Private commit≈96MB（大头为 AMD GL 驱动共享/映射页与
+    egui/托盘/字体）；ffmpeg 子进程 WS≈26MB/Private≈23MB。
 
 总投入约 **6-8 周**。
 

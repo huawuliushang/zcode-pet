@@ -18,11 +18,14 @@ mod platform;
 mod services;
 mod settings;
 mod stage;
+mod trace;
 mod tray;
 mod video;
 mod watchdog;
 
 fn main() {
+    // 打点基准（进程创建→main）必须最先测：ZCODE_PET_TRACE=1 时才有输出，平时零开销
+    crate::trace::init();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("hook") {
         // 与独立 zcode-pet-hook.exe 同一条代码路径：静默 panic + catch_unwind + 无条件 exit(0)

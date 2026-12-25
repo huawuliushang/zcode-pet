@@ -1,5 +1,8 @@
 # 旧 Electron 构建产物（Phase 5 切换后不再生成；留忽略防旧工作区误提交）
 lib/
+# 例外：进程内 VP9 解码的静态库与许可/说明（build.rs 要链接，必须入库；
+# 否则克隆后链接找不到 vpx.lib，且 lib/ 规则会连 THIRD_PARTY.md 一起吞掉）
+!rust/crates/pet/lib/
 
 # Rust 构建产物（RUST-REWRITE.md Phase 0 起）
 rust/target/

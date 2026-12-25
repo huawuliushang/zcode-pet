@@ -227,6 +227,8 @@ pub struct SettingsDraft {
     pub margin_y: String,
     pub persist_position: bool,
     pub token_speed_enabled: bool,
+    /// 空闲状态目标帧率（performance.idleFps，10-60；30 = 不降帧）
+    pub idle_fps: String,
     pub gravity: String,
     pub restitution: String,
     pub ground_friction: String,
@@ -251,6 +253,7 @@ impl Default for SettingsDraft {
             margin_y: String::new(),
             persist_position: true,
             token_speed_enabled: true,
+            idle_fps: String::new(),
             gravity: String::new(),
             restitution: String::new(),
             ground_friction: String::new(),
@@ -334,6 +337,7 @@ impl SettingsWindow {
         d.margin_y = fmt_num(cfg.pet.position.margin_y);
         d.persist_position = cfg.pet.persist_position;
         d.token_speed_enabled = cfg.token_speed.enabled;
+        d.idle_fps = fmt_num(cfg.performance.idle_fps as f64);
         d.gravity = fmt_num(cfg.physics.gravity);
         d.restitution = fmt_num(cfg.physics.restitution);
         d.ground_friction = fmt_num(cfg.physics.ground_friction);
@@ -408,9 +412,15 @@ impl SettingsWindow {
         let mut token_speed = Map::new();
         token_speed.insert("enabled".into(), Value::Bool(d.token_speed_enabled));
 
+        // idleFps 必须是 JSON 整数（core 校验用 as_u64）；num_value 对整数值天然产整数，
+        // 小数/非法串会被 config_field_valid 拒绝（整包取消保存）
+        let mut performance = Map::new();
+        performance.insert("idleFps".into(), num_value(&d.idle_fps));
+
         let mut out = Map::new();
         out.insert("pet".into(), Value::Object(pet));
         out.insert("tokenSpeed".into(), Value::Object(token_speed));
+        out.insert("performance".into(), Value::Object(performance));
         out.insert("physics".into(), Value::Object(physics));
         out.insert("animationWeights".into(), Value::Object(weights));
         out.insert("workStatusTexts".into(), Value::Object(work_texts));
@@ -856,6 +866,22 @@ fn draw_appearance(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: b
         );
         note_changed(state, allow_dirty, r.changed());
         hint(ui, "速度取自 ZCode 自己记录的模型用量（只读，桌宠不写入任何数据）；收工时定格为本轮总量与均值。");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("空闲帧率").size(13.0).strong());
+            let mut v: f64 = state.draft.idle_fps.trim().parse().unwrap_or(24.0);
+            if ui
+                .add(egui::Slider::new(&mut v, 10.0..=60.0).step_by(1.0))
+                .changed()
+            {
+                state.draft.idle_fps = fmt_num(v);
+                note_changed(state, allow_dirty, true);
+            }
+            let r = ui.add(egui::TextEdit::singleline(&mut state.draft.idle_fps).desired_width(64.0));
+            note_changed(state, allow_dirty, r.changed());
+            ui.label("fps");
+        });
+        hint(ui, "纯空闲循环降到此帧率省电省 CPU（默认 24，肉眼基本无感）；写 30 = 不降帧。搬砖/气泡/菜单/拖拽时始终 30fps，隐藏或锁屏时整体暂停。");
     });
 }
 
@@ -1344,8 +1370,9 @@ mod tests {
         w.fill_from_config(&cfg);
         let patch = w.collect_patch();
         let next = build_user_config(Some(&patch), None).expect("默认配置的 patch 必须合法");
-        assert_eq!(next.len(), 6, "表单管理字段：pet/tokenSpeed/physics/animationWeights/workStatusTexts/zcodeExe");
+        assert_eq!(next.len(), 7, "表单管理字段：pet/tokenSpeed/performance/physics/animationWeights/workStatusTexts/zcodeExe");
         assert!(next.contains_key("pet"));
+        assert!(next.contains_key("performance"));
         assert!(next.contains_key("workStatusTexts"));
         assert!(!next.contains_key("animations"), "animations 由主逻辑从磁盘透传，不在 patch 里");
         assert!(!next.contains_key("assetPack"), "assetPack 由素材区独占管理");
@@ -1378,6 +1405,28 @@ mod tests {
         assert_eq!(num_value("1e3"), json!(1000));
         assert_eq!(num_value("abc"), Value::Null);
         assert_eq!(num_value("NaN"), Value::Null);
+    }
+
+    #[test]
+    fn 空闲帧率_回填默认24_整数十进制_超范围被拒() {
+        let cfg = load_default_cfg();
+        assert_eq!(cfg.performance.idle_fps, 24);
+        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"));
+        w.fill_from_config(&cfg);
+        // 默认回填 → patch 合法且带 performance 段
+        let patch = w.collect_patch();
+        let next = build_user_config(Some(&patch), None).expect("默认 idleFps=24 必须合法");
+        assert_eq!(next["performance"]["idleFps"], json!(24));
+        // 30 = 不降帧，合法
+        w.draft.idle_fps = "30".into();
+        assert!(build_user_config(Some(&w.collect_patch()), None).is_some());
+        // 超范围 / 小数 / 非法：整包拒绝
+        w.draft.idle_fps = "9".into();
+        assert!(build_user_config(Some(&w.collect_patch()), None).is_none());
+        w.draft.idle_fps = "24.5".into();
+        assert!(build_user_config(Some(&w.collect_patch()), None).is_none());
+        w.draft.idle_fps = "abc".into();
+        assert!(build_user_config(Some(&w.collect_patch()), None).is_none());
     }
 
     #[test]

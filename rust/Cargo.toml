@@ -8,7 +8,7 @@ members = ["crates/hook", "crates/core", "crates/poc", "crates/pet"]
 
 [workspace.package]
 edition = "2024"
-version = "0.3.0"
+version = "0.3.1"
 license = "MIT"
 
 # hook 与桌宠 exe 都按「小而快」收敛：体积优先于编译速度。
@@ -19,3 +19,8 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
+
+# dev profile（cargo test 默认用）曾涨到 6.9GB：全量调试信息 + PDB 占大头。
+# 只保留行号表（回溯仍有文件:行号），不再生成完整调试数据库；2026-12-25 起。
+[profile.dev]
+debug = "line-tables-only"

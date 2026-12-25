@@ -1,5 +1,23 @@
-//! Win32 平台层：窗口补丁（不抢焦点/工具窗/置顶/WM_NCHITTEST 子类化）、光标命中、
+//! Win32 平台层：窗口补丁（不抢焦点/工具窗/置顶/去边框/穿透切换/子类化）、光标命中、
 //! 显示器枚举（物理像素 → DIP）、单实例互斥体。全部收在这一处——内部坐标模型统一 DIP。
+//!
+//! 点击穿透（2026-12-24 真机回归踩坑，见 RUST-REWRITE.md §5 回归）：
+//!   - `WM_NCHITTEST` 返回 `HTTRANSPARENT` **只对同线程窗口生效**——ZCode 是另一个进程，
+//!     透明区点击还是被桌宠吞掉，不能作为主通道；
+//!   - 主通道改成 `WS_EX_LAYERED | WS_EX_TRANSPARENT`：Win32 在跨进程命中测试里直接跳过
+//!     带 `WS_EX_TRANSPARENT` 的层级窗口（与 Electron `setIgnoreMouseEvents` 同款）。
+//!     层级窗透明样式常驻，`WS_EX_TRANSPARENT` 按光标是否在命中框内逐帧切换；
+//!     光标轮询用 `GetCursorPos`（窗口穿透时收不到鼠标消息，只能主动查）；
+//!   - `winit` 在自身窗口标志变化（隐藏/显示/置顶）时会用 `SetWindowLongW` 重写整个
+//!     GWL_STYLE/GWL_EXSTYLE（把 `WS_EX_NOACTIVATE|TOOLWINDOW` 也冲掉），所以每帧
+//!     `sync_pointer_state` 都兜底校验一次样式，缺了立即补回。
+//!
+//! 去边框（同一轮回归）：
+//!   - winit 的 `decorations(false)` 不删 `WS_CAPTION`，Win11 DWM 于是按普通窗口画圆角+边框
+//!     （截图里那圈亮线）；同时 egui-winit 对 `decorations(false)` 强制打开 undecorated shadow，
+//!     winit 在 `WM_NCCALCSIZE` 里给客户区上下各挪 1px 留阴影边，顶边多出一条 1px 线。
+//!     修法：样式改纯 `WS_POPUP`（去掉 CAPTION/BORDER/SYSMENU/THICKFRAME）、DWM 关闭边框与圆角、
+//!     子类化里拦截 `WM_NCCALCSIZE` 让客户区 = 整窗（不调 winit 的 1px 偏移分支）。
 //!
 //! 坐标口径（踩坑记录见 RUST-REWRITE.md §3.4 坑 #3）：
 //!   - 内部（stage / core / egui）全程 **DIP**；
@@ -9,31 +27,59 @@
 //!     与 Electron screen API 对齐）；混合 DPI 的逐屏精确换算留真机回归再细化。
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use zcode_pet_core::types::{DesktopGeometry, Rect};
 
 /// 命中框的物理像素版（子类化过程里不能碰 egui 状态，用物理坐标直判）
 static HIT_BOX_PHYS: Mutex<Option<[f64; 4]>> = Mutex::new(None);
 static INPUT_BUSY: AtomicBool = AtomicBool::new(false);
+/// 光标是否在身体命中框内（每帧 GetCursorPos 轮询结果；穿透时收不到鼠标消息）
+static CURSOR_INSIDE: AtomicBool = AtomicBool::new(false);
 /// 显示配置变化（WM_DISPLAYCHANGE）置位；app 每帧取走（take_display_changed）
 static DISPLAY_CHANGED_FLAG: AtomicBool = AtomicBool::new(false);
+/// 系统挂起：锁屏 / 会话断开（WM_WTSSESSION_CHANGE）
+static SYSTEM_SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// 熄屏（WM_POWERBROADCAST + GUID_CONSOLE_DISPLAY_STATE data=0）
+static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+/// 主循环唤醒通道：挂起期间 ui() 不再 request_repaint_after（不排帧），恢复只能靠
+/// 各事件源（解锁/亮屏的 wndproc、托盘泵线程、桥线程）调 wake_ui 点一次重绘。
+static UI_CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
+/// 呈现后端 POC（Step 3）：ZCODE_PET_NO_LAYERED=1 时不叠 WS_EX_LAYERED|WS_EX_TRANSPARENT，
+/// 用来定位「每帧固定开销」里分层窗合成的占比。**仅实验**：开了它跨进程点击穿透会失效。
+static NO_LAYERED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
 mod win {
     use super::*;
+    use std::mem::size_of;
     use std::sync::OnceLock;
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+        DWM_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
+    };
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, ScreenToClient, MONITORINFO, HDC,
     };
+    use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
+    use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+    use windows::Win32::System::RemoteDesktop::{
+        NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+    };
     use windows::Win32::UI::HiDpi::GetDpiForSystem;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallWindowProcW, DefWindowProcW, GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW,
-        SetWindowPos, GWL_EXSTYLE, GWLP_WNDPROC, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_NCHITTEST,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        CallWindowProcW, DefWindowProcW, GetCursorPos, GetWindowLongPtrW, GetWindowLongW,
+        SetWindowLongPtrW, SetWindowLongW, SetWindowPos, DEVICE_NOTIFY_WINDOW_HANDLE, GWL_EXSTYLE,
+        GWL_STYLE, GWLP_WNDPROC, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, PBT_POWERSETTINGCHANGE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, IsIconic,
+        IsWindowVisible, WM_NCCALCSIZE,
+        WM_NCHITTEST, WM_POWERBROADCAST, WM_SHOWWINDOW, WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT,
+        WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+        WTS_SESSION_UNLOCK, WS_BORDER, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
 
     static ORIG_WNDPROC: AtomicUsize = AtomicUsize::new(0);
@@ -48,18 +94,16 @@ mod win {
         if PATCHED.swap(true, Ordering::SeqCst) {
             return;
         }
+        // POC 开关先行读 env（每帧样式比对要用）
+        NO_LAYERED.store(
+            std::env::var("ZCODE_PET_NO_LAYERED").is_ok_and(|v| v == "1"),
+            Ordering::Relaxed,
+        );
         let _ = HWND_ISIZE.set(hwnd_isize);
         let hwnd = HWND(hwnd_isize as *mut _);
 
         unsafe {
-            // ① 不抢焦点 + 工具窗（扩展样式）
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize,
-            );
-            // ② 置顶兜底（跨 screen-saver 层级语义以 HWND_TOPMOST 钉住）
+            // ① 置顶兜底（跨 screen-saver 层级语义以 HWND_TOPMOST 钉住）
             let _ = SetWindowPos(
                 hwnd,
                 Some(HWND_TOPMOST),
@@ -69,16 +113,146 @@ mod win {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
-            // ③ WM_NCHITTEST 子类化：命中框外整窗穿透
+            // ② 去 Win11 DWM 边框/圆角（winit decorations(false) 仍保留 WS_CAPTION，DWM 会画一圈亮边）
+            let corner = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const _ as *const core::ffi::c_void,
+                size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+            let none: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &none as *const _ as *const core::ffi::c_void,
+                size_of::<u32>() as u32,
+            );
+            // ③ WM_NCHITTEST / WM_NCCALCSIZE 子类化
             let orig = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
             ORIG_WNDPROC.store(orig as usize, Ordering::SeqCst);
             SetWindowLongPtrW(hwnd, GWLP_WNDPROC, hook_wndproc as *const () as isize);
+            // ④ 锁屏 / 会话断开 / 熄屏感知：挂起标志由 wndproc 置位，主循环见挂起即整停
+            //    （渲染 + 解码 + 排帧），恢复靠 resume 事件 wake_ui。句柄进程期持有不反注册。
+            if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_err() {
+                eprintln!("[zcode-pet] WTS 会话通知注册失败（锁屏降载不可用）");
+            }
+            if let Err(e) = RegisterPowerSettingNotification(
+                hwnd.into(),
+                &GUID_CONSOLE_DISPLAY_STATE,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            ) {
+                eprintln!("[zcode-pet] 电源显示状态通知注册失败（{e}）");
+            }
+        }
+        // ⑤ 立即套用窗口样式（NOACTIVATE|TOOLWINDOW|LAYERED + 纯 WS_POPUP；穿透位初始置位）
+        apply_window_styles();
+    }
+
+    /// 套用窗口样式：纯 WS_POPUP（无 CAPTION/BORDER）+ NOACTIVATE|TOOLWINDOW + LAYERED 常驻，
+    /// 按当前交互态切换 WS_EX_TRANSPARENT。只读当前样式对比、有变化才写回（每帧调用开销极小）。
+    ///
+    /// 为什么每帧兜底：winit 在自身窗口标志变化（隐藏/显示/置顶等）时用 SetWindowLongW 重写
+    /// 整份 GWL_STYLE/GWL_EXSTYLE，会把这里加上的位全部冲掉（真机已验证 TOOLWINDOW/NOACTIVATE
+    /// 启动后被清）；下一次 sync_pointer_state 立即补回。
+    pub fn apply_window_styles() {
+        let Some(hwnd_isize) = HWND_ISIZE.get().copied() else {
+            return;
+        };
+        let hwnd = HWND(hwnd_isize as *mut _);
+        let interactive = super::INPUT_BUSY.load(Ordering::Relaxed)
+            || super::CURSOR_INSIDE.load(Ordering::Relaxed);
+        unsafe {
+            let mut changed = false;
+            // ① 样式：纯 WS_POPUP 无装饰。去掉 CAPTION/BORDER/SYSMENU/THICKFRAME/MAX/MIN
+            //    （Win11 DWM 看到 WS_CAPTION 就画圆角+边框；winit 的 WM_NCCALCSIZE 1px 偏移见 hook）
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let want_style = (style | WS_POPUP.0 | 0x0400_0000 | 0x0200_0000) // CLIPSIBLINGS|CLIPCHILDREN
+                & !(WS_CAPTION.0
+                    | WS_BORDER.0
+                    | WS_SYSMENU.0
+                    | WS_THICKFRAME.0
+                    | WS_MINIMIZEBOX.0
+                    | WS_MAXIMIZEBOX.0);
+            if style != want_style {
+                SetWindowLongW(hwnd, GWL_STYLE, want_style as i32);
+                changed = true;
+            }
+            // ② 扩展样式：不抢焦点/工具窗/层级窗常驻；不可交互时叠 WS_EX_TRANSPARENT 整窗穿透。
+            //    层级窗才是跨进程命中测试会跳过的窗口（Electron setIgnoreMouseEvents 同款）。
+            //    ZCODE_PET_NO_LAYERED=1（呈现后端 POC）时跳过 LAYERED|TRANSPARENT——
+            //    用来量化分层窗合成的每帧占比；开了它跨进程穿透会失效，仅实验用。
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let mut want_ex = (ex & !(WS_EX_WINDOWEDGE.0 | WS_EX_APPWINDOW.0))
+                | WS_EX_NOACTIVATE.0
+                | WS_EX_TOOLWINDOW.0;
+            if super::NO_LAYERED.load(Ordering::Relaxed) {
+                want_ex &= !(WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0);
+            } else {
+                want_ex |= WS_EX_LAYERED.0;
+                if interactive {
+                    want_ex &= !WS_EX_TRANSPARENT.0;
+                } else {
+                    want_ex |= WS_EX_TRANSPARENT.0;
+                }
+            }
+            if ex != want_ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want_ex as isize);
+                changed = true;
+            }
+            if changed {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
         }
     }
 
     unsafe extern "system" fn hook_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT { unsafe {
         if msg == 0x007E /* WM_DISPLAYCHANGE */ {
             super::DISPLAY_CHANGED_FLAG.store(true, Ordering::Relaxed);
+        }
+        if msg == WM_SHOWWINDOW && wp.0 != 0 {
+            // 外部显示（ShowWindow / 任务栏唤起等）不经过任何我们的事件源——挂起中的
+            // 主循环不会自己醒，必须在这里补一记唤醒
+            super::wake_ui();
+        }
+        if msg == WM_WTSSESSION_CHANGE {
+            // 锁屏 / 会话断开 → 挂起；解锁 / 重连 → 恢复并唤醒主循环
+            // （wp = WTS 事件码；枚举在 windows crate 里是 u32 常量）
+            let ev = wp.0 as u32;
+            match ev {
+                WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
+                    super::SYSTEM_SUSPENDED.store(true, Ordering::Relaxed);
+                }
+                WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
+                    super::SYSTEM_SUSPENDED.store(false, Ordering::Relaxed);
+                    super::wake_ui();
+                }
+                _ => {}
+            }
+        }
+        if msg == WM_POWERBROADCAST && wp.0 as u32 == PBT_POWERSETTINGCHANGE {
+            // 显示状态变化：Data[0] 0=灭屏 / 1=亮屏 / 2=变暗。只认灭屏为挂起（变暗时
+            // 用户可能还在场）；亮屏唤醒主循环。
+            let p = lp.0 as *const POWERBROADCAST_SETTING;
+            if !p.is_null() && (*p).PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                let state = (*p).Data.first().copied().unwrap_or(1);
+                super::DISPLAY_OFF.store(state == 0, Ordering::Relaxed);
+                super::wake_ui();
+            }
+        }
+        if msg == WM_NCCALCSIZE && wp.0 != 0 {
+            // 客户区 = 整窗：不调 winit（decorations(false) 时它会给 undecorated shadow
+            // 把 rgrc[0] 上/下各挪 1px，顶边多出一条 1px 亮线）；直接返回 0 沿用系统给的
+            // 新窗口矩形作客户区。
+            return LRESULT(0);
         }
         if msg == WM_NCHITTEST {
             if super::INPUT_BUSY.load(Ordering::Relaxed) {
@@ -181,7 +355,21 @@ mod win {
         }
     }
 
-    #[allow(dead_code)] // 光标状态通道（interactive 状态展示用，Phase 6 交互验收接）
+    /// 顶层窗口的**实际**可见性（可见且非最小化）。托盘「隐藏我」之外还有外部隐藏
+    /// 路径（ShowWindow / Win+D / 外部最小化），`self.visible` 意图标志覆盖不到——
+    /// 挂起判定用真实值兜底。每帧一次系统调用，与 GetCursorPos 同级开销。
+    pub fn window_visible() -> bool {
+        let Some(hwnd_isize) = HWND_ISIZE.get() else {
+            return true;
+        };
+        unsafe {
+            let hwnd = HWND(*hwnd_isize as *mut _);
+            IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()
+        }
+    }
+
+    /// 光标是否在窗口局部 DIP 矩形内：GetCursorPos（屏幕物理）→ ScreenToClient（物理）→ /ppp（DIP）。
+    /// 穿透态窗口收不到鼠标消息，交互判定只能每帧主动轮询。
     pub fn cursor_in_rect(ctx: &eframe::egui::Context, rect: zcode_pet_core::types::Rect) -> bool {
         let Some(hwnd_isize) = HWND_ISIZE.get() else {
             return false;
@@ -287,6 +475,7 @@ pub use win::*;
 mod stub {
     use super::*;
     pub fn apply_win32_patches(_hwnd_isize: isize) {}
+    pub fn apply_window_styles() {}
     pub fn enumerate_displays() -> DesktopGeometry {
         let area = Rect::new(0.0, 0.0, 1920.0, 1040.0);
         DesktopGeometry {
@@ -309,6 +498,14 @@ mod stub {
     pub fn process_alive(_pid: i64) -> bool {
         true
     }
+    pub fn set_egui_context(_ctx: eframe::egui::Context) {}
+    pub fn wake_ui() {}
+    pub fn suspended_by_system() -> bool {
+        false
+    }
+    pub fn window_visible() -> bool {
+        true
+    }
 }
 #[cfg(not(windows))]
 pub use stub::*;
@@ -316,6 +513,24 @@ pub use stub::*;
 /// 取走「显示配置变化」标志（true = 自上次以来发生过 WM_DISPLAYCHANGE）。
 pub fn take_display_changed() -> bool {
     DISPLAY_CHANGED_FLAG.swap(false, Ordering::Relaxed)
+}
+
+/// 主循环建立后登记 egui 上下文（creator 闭包里调一次），此后任何线程可 wake_ui。
+pub fn set_egui_context(ctx: eframe::egui::Context) {
+    let _ = UI_CTX.set(ctx);
+}
+
+/// 唤醒主循环重绘一帧（挂起期间排帧已停，恢复只能靠各事件源点这一下）。
+/// 上下文未登记前是 no-op（事件先入队，首帧 ui 进入后排空）。
+pub fn wake_ui() {
+    if let Some(ctx) = UI_CTX.get() {
+        ctx.request_repaint();
+    }
+}
+
+/// 系统是否处于挂起态（锁屏 / 会话断开 / 熄屏）。
+pub fn suspended_by_system() -> bool {
+    SYSTEM_SUSPENDED.load(Ordering::Relaxed) || DISPLAY_OFF.load(Ordering::Relaxed)
 }
 
 /// 资源管理器定位文件（`explorer /select,<path>`，对齐 Electron `shell.showItemInFolder`）。
@@ -346,7 +561,10 @@ pub fn set_hit_box_phys(x: f64, y: f64, w: f64, h: f64, ppp: f32) {
     *HIT_BOX_PHYS.lock().unwrap() = Some([x * ppp, y * ppp, (x + w) * ppp, (y + h) * ppp]);
 }
 
-/// 每帧同步 inputBusy（拖拽/菜单开着 → 整窗可交互）。
-pub fn set_input_busy(busy: bool) {
-    INPUT_BUSY.store(busy, Ordering::Relaxed);
+/// 每帧同步交互/穿透态（光标在命中框内或 inputBusy 时可交互，否则整窗穿透），
+/// 并兜底重贴被 winit 重置的窗口样式（每帧只读一次样式，无变化不写回）。
+pub fn sync_pointer_state(cursor_inside: bool, input_busy: bool) {
+    CURSOR_INSIDE.store(cursor_inside, Ordering::Relaxed);
+    INPUT_BUSY.store(input_busy, Ordering::Relaxed);
+    apply_window_styles();
 }

@@ -20,7 +20,7 @@
 //! -pix_fmt rgba -` 出原帧；循环用 `-stream_loop -1` 由 ffmpeg 无缝续播）。
 //! 素材保持原 webm 零改动（15.77MB）。
 //!
-//! **ffmpeg 已随包化**（`assets/ffmpeg/ffmpeg.exe`，2.86MB）：官方全功能构建 110MB 太大，
+//! **ffmpeg 已随包化**（`assets/ffmpeg/ffmpeg.exe`，3.61MB，FFmpeg 9.1）：官方全功能构建 110MB 太大，
 //! 这是用 MSVC + nasm 自建的**最小静态构建**（仅 matroska 解复用 + libvpx-vp9 解码 +
 //! swscale 转 rgba + rawvideo/pipe + `-stream_loop`），实测 1.2ms/帧、alpha 正确；
 //! 体积/构建步骤/许可（LGPL 2.1+，随包 COPYING.LGPLv2.1）见 `assets/ffmpeg/README.md`。
@@ -34,7 +34,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+mod webm;
+mod vpx;
 
 /// 一帧解码结果：预乘 alpha 的 RGBA8（egui 纹理约定）。
 #[derive(Clone)]
@@ -134,6 +137,9 @@ pub struct FfmpegPipeDecoder {
     stdout: std::process::ChildStdout,
     /// 循环模式：ffmpeg 已 `-stream_loop -1`，管道永不 EOF
     looping: bool,
+    /// 诊断计数（ZCODE_PET_TRACE=1 时每 300 帧打印均值）：read() 总次数 / 已解帧数
+    reads: u64,
+    frames: u64,
 }
 
 impl FfmpegPipeDecoder {
@@ -170,6 +176,8 @@ impl FfmpegPipeDecoder {
             child,
             stdout,
             looping,
+            reads: 0,
+            frames: 0,
         })
     }
 }
@@ -180,6 +188,7 @@ impl ClipDecoder for FfmpegPipeDecoder {
         let mut buf = vec![0u8; size];
         let mut filled = 0usize;
         while filled < size {
+            self.reads += 1;
             match self.stdout.read(&mut buf[filled..]) {
                 Ok(0) => {
                     if filled == 0 {
@@ -192,6 +201,16 @@ impl ClipDecoder for FfmpegPipeDecoder {
             }
         }
         premultiply_in_place(&mut buf);
+        self.frames += 1;
+        // 每帧 read 次数反映管道块大小：Rust 匿名管道默认缓冲小，若均值数百次/帧，
+        // 说明每帧被切成大量小块搬运（跨进程切换开销），换大缓冲就有收益。
+        if crate::trace::enabled() && self.frames.is_multiple_of(300) {
+            crate::trace::mark(&format!(
+                "解码 read 均值 {:.1} 次/帧（累计 {} 帧）",
+                self.reads as f64 / self.frames as f64,
+                self.frames
+            ));
+        }
         Ok(Some(Frame {
             rgba: buf,
             width: CLIP_W,
@@ -223,14 +242,34 @@ fn premultiply_in_place(px: &mut [u8]) {
         if a == 255 {
             continue;
         }
+        // 透明像素占画面大半：a=0 直接清零，省掉 3 次乘除（结果本就是 0）
+        if a == 0 {
+            chunk[0] = 0;
+            chunk[1] = 0;
+            chunk[2] = 0;
+            continue;
+        }
         chunk[0] = ((chunk[0] as u32 * a) / 255) as u8;
         chunk[1] = ((chunk[1] as u32 * a) / 255) as u8;
         chunk[2] = ((chunk[2] as u32 * a) / 255) as u8;
     }
 }
 
-/// 按路径打开默认后端（R1：ffmpeg 管道）。
+/// 按路径打开解码后端：**默认进程内 libvpx**（2026-12-25 起，省掉 ffmpeg 子进程的
+/// ~23MB 常驻内存与换段 spawn 延迟）；解析/初始化失败（非 VP9-WebM、坏块、多轨等）
+/// 或 `ZCODE_PET_DECODER=ffmpeg` 时回落 ffmpeg 管道。回落路径行为与旧版完全一致。
 pub fn open_decoder(path: &PathBuf, looping: bool) -> Result<Box<dyn ClipDecoder>, String> {
+    if std::env::var("ZCODE_PET_DECODER").as_deref() != Ok("ffmpeg") {
+        match vpx::VpxWebmDecoder::open(path) {
+            Ok(d) => return Ok(Box::new(d)),
+            Err(e) => {
+                // 回落要安静：只在 trace 模式下说原因，避免每次动画切换刷日志
+                if crate::trace::enabled() {
+                    crate::trace::mark(&format!("libvpx 打不开 {path:?}：{e}，回落 ffmpeg"));
+                }
+            }
+        }
+    }
     Ok(Box::new(FfmpegPipeDecoder::open(path, looping)?))
 }
 
@@ -246,8 +285,11 @@ struct RingState {
 }
 
 /// 帧环：有界队列 + 换代 + EOF 信号。
+/// 满环时 worker 在 `space` 条件变量上阻塞等空位（pop/bump 唤醒）——旧实现用
+/// `sleep(2ms)` 轮询，常驻 500 次/秒唤醒白烧 ~2% 单核。
 pub struct FrameRing {
     state: Mutex<RingState>,
+    space: Condvar,
 }
 
 impl FrameRing {
@@ -259,16 +301,20 @@ impl FrameRing {
                 ended: false,
                 error: None,
             }),
+            space: Condvar::new(),
         }
     }
 
-    /// 换代（UI 线程请求新动画）：清空旧帧、置新 generation。
+    /// 换代（UI 线程请求新动画）：清空旧帧、置新 generation。唤醒满环阻塞的 worker
+    /// 让它醒来发现换代并退出。
     pub fn bump(&self, gen_override: u64) {
         let mut st = self.state.lock().unwrap();
         st.frames.clear();
         st.ended = false;
         st.error = None;
         st.generation = gen_override;
+        drop(st);
+        self.space.notify_all();
     }
 
     /// UI 取下一帧（不阻塞）。返回 (世代, 帧, 当前世代已到 EOF, 错误)。
@@ -278,6 +324,11 @@ impl FrameRing {
         let frame = st.frames.pop_front();
         let ended = st.ended;
         let error = st.error.clone();
+        let freed = frame.is_some();
+        drop(st);
+        if freed {
+            self.space.notify_one();
+        }
         (gen_id, frame, ended, error)
     }
 
@@ -285,6 +336,15 @@ impl FrameRing {
     #[allow(dead_code)]
     pub fn has_frame(&self) -> bool {
         !self.state.lock().unwrap().frames.is_empty()
+    }
+
+    /// 空闲降帧的消费门：环满才消费（worker 阻塞在环满，解码速率贴住显示速率）；
+    /// **ended / error 时必须放行**——不 pop 就读不到它们：循环素材解码出错时环里可能
+    /// 只剩 0..3 帧，门若只认「环满」，错误就永远出不来（循环素材没有 once 看门狗兜底），
+    /// 动画定格在最后一帧，且每 8ms 重试一次整帧绘制（~70% 单核空转）。
+    pub fn ready_for_idle(&self) -> bool {
+        let st = self.state.lock().unwrap();
+        st.frames.len() >= RING_CAPACITY || st.ended || st.error.is_some()
     }
 
     #[allow(dead_code)]
@@ -337,6 +397,7 @@ impl DecoderWorker {
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Relaxed);
         let _ = self.tx.send(WorkerMsg::Shutdown);
+        self.ring.space.notify_all(); // 满环阻塞中的 worker 也要能醒来退出
     }
 }
 
@@ -344,6 +405,7 @@ impl Drop for DecoderWorker {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
         let _ = self.tx.send(WorkerMsg::Shutdown);
+        self.ring.space.notify_all();
     }
 }
 
@@ -374,6 +436,11 @@ fn decode_one(req: &DecodeRequest, ring: &Arc<FrameRing>, stopped: &AtomicBool) 
 }
 
 fn decode_one_inner(req: &DecodeRequest, ring: &Arc<FrameRing>, stopped: &AtomicBool) {
+    // 换代/叫停已发生就不必开解码器：open_decoder 要整读文件（回落路径还要 spawn ffmpeg），
+    // 过期请求排队尾会拖慢最新一段的首帧（挂起期间事件攒出的旧请求靠这里就地丢弃）。
+    if stopped.load(Ordering::Relaxed) || ring.generation() != req.generation {
+        return;
+    }
     let mut decoder = match open_decoder(&req.path, !req.once) {
         Ok(d) => d,
         Err(e) => {
@@ -419,22 +486,19 @@ fn decode_one_inner(req: &DecodeRequest, ring: &Arc<FrameRing>, stopped: &Atomic
             }
         };
 
-        // 写进环（满则等空位）；这期间换代了 → 丢弃并退出本段解码
-        loop {
-            {
-                let mut st = ring.state.lock().unwrap();
-                if st.generation != req.generation {
+        // 写进环（满则在 condvar 上等空位，pop/bump 唤醒）；这期间换代/叫停 → 丢弃并退出本段解码
+        {
+            let mut st = ring.state.lock().unwrap();
+            while st.generation == req.generation && st.frames.len() >= RING_CAPACITY {
+                if stopped.load(Ordering::Relaxed) {
                     return;
                 }
-                if st.frames.len() < RING_CAPACITY {
-                    st.frames.push_back(next);
-                    break;
-                }
+                st = ring.space.wait(st).unwrap();
             }
-            if stopped.load(Ordering::Relaxed) {
+            if st.generation != req.generation || stopped.load(Ordering::Relaxed) {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            st.frames.push_back(next);
         }
     }
 }
@@ -637,5 +701,139 @@ mod tests {
         }
         assert!(got, "换代后应拿到 gen2 帧");
         worker.shutdown();
+    }
+
+    /// 空闲消费门：半环（解码没填满）本来要等 worker 补货；但一旦 ended/error 置位就必须
+    /// 放行，否则 consume_frames 的 idle 分支永远不 pop，错误读不出来（循环素材定格 + 空转）。
+    #[test]
+    fn 空闲消费门_半环出错或结束时必须放行() {
+        let ring = FrameRing::new();
+        ring.bump(1);
+        assert!(!ring.ready_for_idle(), "空环：不放行（等 worker 填满）");
+        let mk = || Frame {
+            rgba: Vec::new(),
+            width: 0,
+            height: 0,
+            duration_ms: FRAME_MS,
+        };
+        {
+            let mut st = ring.state.lock().unwrap();
+            st.frames.push_back(mk());
+        }
+        assert!(!ring.ready_for_idle(), "半环且无错：不放行");
+        ring.state.lock().unwrap().error = Some("坏流".into());
+        assert!(ring.ready_for_idle(), "半环但有错：必须放行（否则错误永远不 pop）");
+        {
+            let mut st = ring.state.lock().unwrap();
+            st.error = None;
+            st.ended = true;
+        }
+        assert!(ring.ready_for_idle(), "半环但已 EOF：必须放行");
+        {
+            let mut st = ring.state.lock().unwrap();
+            st.ended = false;
+            while st.frames.len() < RING_CAPACITY {
+                st.frames.push_back(mk());
+            }
+        }
+        assert!(ring.ready_for_idle(), "环满：放行（正常空闲节流路径）");
+    }
+
+    /// R1→进程内解码的门禁：vpx 与 ffmpeg 两条路径对同一素材逐帧对拍。
+    /// alpha **逐字节相等**（premultiply 不动 alpha 通道）；RGB 容差 ±2
+    /// （YUV 转换固定点 vs swscale 的尾数差，premultiply 只会缩小不会放大）。
+    #[test]
+    fn 门禁_全量素材_vpx与ffmpeg_逐帧对拍() {
+        if !have_ffmpeg() {
+            eprintln!("[skip] 找不到 ffmpeg");
+            return;
+        }
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../assets/webm");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            eprintln!("[skip] assets/webm 不存在");
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "webm"))
+            .collect();
+        paths.sort();
+        assert!(!paths.is_empty(), "assets/webm 里应有素材");
+        let mut compared = 0usize;
+        for path in &paths {
+            let mut ff = match FfmpegPipeDecoder::open(path, false) {
+                Ok(d) => d,
+                Err(e) => panic!("ffmpeg 打不开 {path:?}：{e}"),
+            };
+            let Ok(mut vp) = crate::video::vpx::VpxWebmDecoder::open(path) else {
+                // vpx 打不开的素材必须能被 ffmpeg 兜住——这里记录并继续对拍不了就报错
+                panic!("vpx 打不开 {path:?}（门禁要求全量素材可解）");
+            };
+            for i in 0..12 {
+                let a = ff
+                    .next_frame()
+                    .unwrap_or_else(|e| panic!("{path:?} ffmpeg 第 {i} 帧：{e}"));
+                let b = vp
+                    .next_frame()
+                    .unwrap_or_else(|e| panic!("{path:?} vpx 第 {i} 帧：{e}"));
+                match (a, b) {
+                    (Some(a), Some(b)) => compare_frames(path, &a, &b, i),
+                    (None, None) => break,
+                    (a, b) => {
+                        let a_some = a.is_some();
+                        let b_some = b.is_some();
+                        panic!("{path:?} 第 {i} 帧 EOF 不对齐：ffmpeg={a_some} vpx={b_some}");
+                    }
+                }
+                compared += 1;
+            }
+        }
+        assert!(compared > 100, "对拍帧数过少（{compared}）");
+        eprintln!("[gate] 对拍 {compared} 帧（{} 个素材 × 12）", paths.len());
+    }
+
+    /// 单素材全片帧数对齐（looping 语义依赖 EOF 位置一致）。
+    #[test]
+    fn 门禁_wave全片_vpx与ffmpeg_eof对齐() {
+        if !have_ffmpeg() {
+            eprintln!("[skip] 找不到 ffmpeg");
+            return;
+        }
+        let path = asset_webm("wave.webm");
+        if !path.exists() {
+            eprintln!("[skip]");
+            return;
+        }
+        let mut ff = FfmpegPipeDecoder::open(&path, false).unwrap();
+        let mut vp = crate::video::vpx::VpxWebmDecoder::open(&path).unwrap();
+        let mut ff_n = 0;
+        let mut vp_n = 0;
+        while ff.next_frame().unwrap().is_some() {
+            ff_n += 1;
+        }
+        while vp.next_frame().unwrap().is_some() {
+            vp_n += 1;
+        }
+        assert_eq!(ff_n, vp_n, "全片帧数必须一致（ffmpeg={ff_n} vpx={vp_n}）");
+        assert!(ff_n > 10);
+    }
+
+    fn compare_frames(path: &PathBuf, a: &Frame, b: &Frame, i: usize) {
+        assert_eq!(a.width, b.width, "{path:?} 第 {i} 帧宽不一致");
+        assert_eq!(a.height, b.height, "{path:?} 第 {i} 帧高不一致");
+        assert_eq!(a.rgba.len(), b.rgba.len(), "{path:?} 第 {i} 帧数据长度不一致");
+        let mut max_rgb_diff = 0i32;
+        for (pa, pb) in a.rgba.as_chunks::<4>().0.iter().zip(b.rgba.as_chunks::<4>().0) {
+            assert_eq!(pa[3], pb[3], "{path:?} 第 {i} 帧 alpha 不一致（必须逐字节相等）");
+            for c in 0..3 {
+                max_rgb_diff = max_rgb_diff.max((pa[c] as i32 - pb[c] as i32).abs());
+            }
+        }
+        assert!(
+            max_rgb_diff <= 2,
+            "{path:?} 第 {i} 帧 RGB 差 {max_rgb_diff} 超容差（±2）"
+        );
     }
 }

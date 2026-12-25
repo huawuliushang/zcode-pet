@@ -9,6 +9,13 @@ license.workspace = true
 name = "zcode-pet"
 path = "src/main.rs"
 
+[features]
+default = []
+# 呈现后端 POC（2026-12-25）：`npm run build -- --features wgpu` 后可用
+# ZCODE_PET_RENDERER=wgpu 做 glow/wgpu A/B。决策门（CPU −5pt / 内存 −10MB /
+# 启动 −50ms，且平价全过）不过就删掉这个 feature 与相关代码。
+wgpu = ["eframe/wgpu"]
+
 [dependencies]
 zcode-pet-core = { path = "../core" }
 zcode-pet-hook = { path = "../hook" }
@@ -23,8 +30,12 @@ egui = { version = "0.38", default-features = false, features = ["monochrome_emo
 raw-window-handle = "0.6"
 windows = { version = "0.101", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",

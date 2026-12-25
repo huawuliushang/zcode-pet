@@ -1,9 +1,10 @@
 //! SessionStart 自启：桥没在监听时把桌宠拉起来（Phase 5 起拉的是 **Rust 主 exe**）。
 //!
-//! 切换后的启动链路（单文件分发：hook 已是 `zcode-pet.exe hook` 子命令）：
+//! 启动链路（Phase 5 实测后的回落形态）：
 //!
-//!   - hooks.json 的 `command` 指 `${ZCODE_PLUGIN_ROOT}\zcode-pet.exe`、`args: ["hook"]`
-//!     （ZCode 的 process 型 hook 是 argv 直起，`args` 同样展开 `${ZCODE_PLUGIN_ROOT}`）；
+//!   - hooks.json 实际直指 `${ZCODE_PLUGIN_ROOT}\zcode-pet-hook.exe`（无 args）——
+//!     主 exe 进程初始化 ~80ms（25 个导入 DLL），不能上工具调用热路径；
+//!     `zcode-pet.exe hook` 子命令保留作备用入口（下面的注释是当时备选方案存档）；
 //!   - hook 模式的 `current_exe` 就是桌宠主 exe 本身：SessionStart 投递失败时，
 //!     **无参重起同一个 exe** 即进入 GUI 主程序——不再需要单独拷一份 hook 二进制；
 //!   - 彻底删掉了 Electron 时代的运行时哨兵（icudtl.dat / v8_context_snapshot.bin）、

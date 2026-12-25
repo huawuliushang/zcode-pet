@@ -13,7 +13,7 @@
  *   zcode-pet-hook.exe            低延迟 hook 入口（~4ms；主 exe 启动要 ~80ms，不能上关键路径）
  *   assets/config.default.jsonc   默认配置（唯一默认值来源）
  *   assets/webm/                  动画素材（原 webm，15.77MB）
- *   assets/ffmpeg/                随包最小 ffmpeg.exe（2.86MB，含 LGPL 许可文本）
+ *   assets/ffmpeg/                随包最小 ffmpeg.exe（3.61MB，FFmpeg 9.1，含 LGPL 许可文本）
  *
  * 不再打包：Electron runtime（~350MB）、app/lib、notify 脚本、
  * 上首软糖体.ttf（已 `include_bytes!` 进 exe；仓库里仍保留原文件供构建/换字体）。

@@ -99,6 +99,22 @@ pub struct TokenSpeedConfig {
     pub enabled: bool,
 }
 
+/// 渲染性能段：动画素材本身 30fps，但纯空闲循环（没搬砖/没气泡/没交互）没必要满速画——
+/// eframe/glow 每帧固定开销随帧率线性（见 RUST-REWRITE.md §5 CPU 注记），空闲降到
+/// 24fps 省约 20% 渲染开销，肉眼基本无感。搬砖/交互/气泡/菜单时始终回满 30fps。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PerformanceConfig {
+    /// 空闲状态目标帧率（10-60；30 = 不降帧；上限 60 防手滑写出 6000）
+    #[serde(rename = "idleFps")]
+    pub idle_fps: u32,
+}
+
+impl Default for PerformanceConfig {
+    fn default() -> Self {
+        Self { idle_fps: 24 }
+    }
+}
+
 /// 完整配置成品（所有字段已填满、已校验）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PetConfig {
@@ -121,6 +137,8 @@ pub struct PetConfig {
     /// 关掉只隐藏角标——轮询照跑，对用量库永远零写入。
     #[serde(rename = "tokenSpeed")]
     pub token_speed: TokenSpeedConfig,
+    /// 渲染性能（空闲降帧）
+    pub performance: PerformanceConfig,
 }
 
 /// 静止位置（宠物包围盒左上角，屏幕 DIP）。
@@ -312,6 +330,13 @@ fn is_token_speed_field(v: &Value) -> bool {
     v.as_object().is_some_and(|o| o.get("enabled").is_some_and(|e| e.is_boolean()))
 }
 
+fn is_performance_field(v: &Value) -> bool {
+    v.as_object()
+        .and_then(|o| o.get("idleFps"))
+        .and_then(|f| f.as_u64())
+        .is_some_and(|fps| (10..=60).contains(&fps))
+}
+
 /// 顶层字段校验入口：合法返回 true。设置页保存与读取合并共用，不各写一套。
 pub fn config_field_valid(key: &str, value: &Value) -> bool {
     match key {
@@ -323,12 +348,13 @@ pub fn config_field_valid(key: &str, value: &Value) -> bool {
         "zcodeExe" => value.is_string(),
         "assetPack" => value.is_string(),
         "tokenSpeed" => is_token_speed_field(value),
+        "performance" => is_performance_field(value),
         _ => false, // 未知顶层字段一律不认（也不透传进成品）
     }
 }
 
 /// 已知的顶层字段清单（合并与保存透传都按这份走）。
-pub const CONFIG_KEYS: [&str; 8] = [
+pub const CONFIG_KEYS: [&str; 9] = [
     "pet",
     "physics",
     "animationWeights",
@@ -337,6 +363,7 @@ pub const CONFIG_KEYS: [&str; 8] = [
     "zcodeExe",
     "assetPack",
     "tokenSpeed",
+    "performance",
 ];
 
 /// 断言一份原始对象是**完整合法**的配置（内置默认文件用；非法即安装损坏，直接抛）。
@@ -435,6 +462,14 @@ pub fn merge_config(base: &PetConfig, overlay: Option<&Map<String, Value>>, mut 
                         continue;
                     }
                 warn("配置 tokenSpeed 段非法，已取默认值");
+            }
+            "performance" => {
+                if config_field_valid("performance", raw)
+                    && let Some(v) = section_value::<PerformanceConfig>(raw) {
+                        out.performance = v;
+                        continue;
+                    }
+                warn("配置 performance 段非法，已取默认值");
             }
             _ => {} // 未知顶层字段：忽略（成品只含已知字段）
         }
@@ -647,6 +682,27 @@ mod tests {
         assert!(config_field_valid("tokenSpeed", &serde_json::json!({"enabled": false})));
         assert!(!config_field_valid("tokenSpeed", &serde_json::json!({"enabled": 1})));
         assert!(!config_field_valid("tokenSpeed", &Value::Null));
+    }
+
+    #[test]
+    fn performance_默认空闲24_范围10到60_非法回落() {
+        let base = load_defaults();
+        assert_eq!(base.performance.idle_fps, 24); // 默认 24：肉眼基本无感，省 ~20% 渲染开销
+        let overlay = obj(&serde_json::json!({"performance": {"idleFps": 30}}));
+        let out = merge_config(&base, Some(&overlay), |_| {});
+        assert_eq!(out.performance.idle_fps, 30); // 30 = 不降帧（回满素材帧率）
+        // 边界：10 与 60 合法，9 / 61 / 浮点 / 缺字段非法
+        assert!(config_field_valid("performance", &serde_json::json!({"idleFps": 10})));
+        assert!(config_field_valid("performance", &serde_json::json!({"idleFps": 60})));
+        assert!(!config_field_valid("performance", &serde_json::json!({"idleFps": 9})));
+        assert!(!config_field_valid("performance", &serde_json::json!({"idleFps": 61})));
+        assert!(!config_field_valid("performance", &serde_json::json!({"idleFps": 24.5})));
+        assert!(!config_field_valid("performance", &serde_json::json!({})));
+        let mut warned = 0;
+        let overlay2 = obj(&serde_json::json!({"performance": {"idleFps": 120}}));
+        let out2 = merge_config(&base, Some(&overlay2), |_| warned += 1);
+        assert_eq!(out2.performance.idle_fps, 24);
+        assert_eq!(warned, 1);
     }
 
     // ---------- 设置页保存（白名单重建 + 透传保留） ----------

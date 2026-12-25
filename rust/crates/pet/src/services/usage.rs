@@ -31,15 +31,31 @@ pub const DEFAULT_POLL_MS: u64 = 2500;
 /// 打开失败后的重开退避（ms）：库暂时锁死/被杀时不要每拍都撞。
 pub const REOPEN_BACKOFF_MS: u64 = 5000;
 
-const CALL_SQL: &str = "SELECT id, session_id, turn_id, output_tokens, reasoning_tokens, started_at, \
-     first_token_at, completed_at, duration_ms, time_to_first_token_ms \
-     FROM model_usage \
-     WHERE completed_at IS NOT NULL AND (output_tokens > 0 OR reasoning_tokens > 0) \
+// 注意：model_usage 没有 completed_at 索引，直接 ORDER BY completed_at DESC 会每拍全表
+// 扫描 + 临时 B 树排序（本机 2.7 万行实测 ~40ms/次，2.5s 一拍≈2% 单核）。ZCode 在调用
+// 完成时整行插入（实测 27k 行 rowid 与 completed_at 零逆序），所以先按 rowid 倒序取最近
+// 512 条候选、再按 completed_at 选最新——语义不变，耗时降到 <0.3ms。
+const CALL_SQL: &str = "SELECT id, session_id, turn_id, output_tokens, reasoning_tokens, \
+     started_at, first_token_at, completed_at, duration_ms, time_to_first_token_ms \
+     FROM ( \
+       SELECT id, session_id, turn_id, output_tokens, reasoning_tokens, \
+         started_at, first_token_at, completed_at, duration_ms, time_to_first_token_ms \
+       FROM model_usage \
+       WHERE completed_at IS NOT NULL AND (output_tokens > 0 OR reasoning_tokens > 0) \
+       ORDER BY rowid DESC LIMIT 512 \
+     ) \
      ORDER BY completed_at DESC LIMIT 1";
 
+// turn_usage 与 model_usage 同理：没有 completed_at 索引，直接按 COALESCE(...) DESC
+// 每拍全表排序（turn 行数少一些但同样白扫）。轮行也是**完成时整行插入**，rowid 与
+// 完成时间单调同向；候选窗口给 64（轮粒度远稀于调用，64 轮足够覆盖任何回填乱序）。
 const TURN_SQL: &str = "SELECT session_id, turn_id, started_at, first_model_start_at, completed_at, \
      output_tokens, reasoning_tokens \
-     FROM turn_usage \
+     FROM ( \
+       SELECT session_id, turn_id, started_at, first_model_start_at, completed_at, \
+         output_tokens, reasoning_tokens \
+       FROM turn_usage ORDER BY rowid DESC LIMIT 64 \
+     ) \
      ORDER BY COALESCE(completed_at, started_at) DESC LIMIT 1";
 
 // 轮内聚合（model_usage_session_turn_idx 索引命中）：分子分母统计同一批行——
@@ -77,6 +93,8 @@ pub struct UsageWatcher {
 
 impl UsageWatcher {
     /// 启动后台轮询（立即对齐一次）。`on_sample` 在后台线程被调（app 侧经 mpsc 转 UI）。
+    /// 注意：这个调用本身要拉起线程 + 开一次 SQLite——**不要放在启动关键路径上**
+    /// （app 侧延后到首帧之后才调，首帧前没有 Stop 事件，poke 不存在丢失问题）。
     pub fn start(on_sample: impl Fn(TokenSpeedSample) + Send + 'static) -> Self {
         Self::start_with(resolve_usage_db_path(), DEFAULT_POLL_MS, on_sample)
     }
@@ -458,5 +476,22 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         assert!(samples.lock().unwrap().is_empty());
         watcher.stop();
+    }
+
+    #[test]
+    fn turn_sql_rowid候选窗口内仍按完成时间取最新() {
+        // 回填乱序场景：先插新轮（completed_at 大），再回填旧轮（completed_at 小、rowid 大）。
+        // rowid 候选 + completed_at 排序后最新轮必须是 t2（钉住 SQL 语义，防止回退成全表 rowid 取顶）。
+        let path = temp_db("turn-order");
+        let c = Connection::open(&path).unwrap();
+        c.execute("INSERT INTO turn_usage VALUES ('s1','t2',50000,50000,60000,100,0)", []).unwrap();
+        c.execute("INSERT INTO turn_usage VALUES ('s1','t1',1000,1000,2000,50,0)", []).unwrap();
+        let row = c
+            .query_row(TURN_SQL, [], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("s1".to_string(), "t2".to_string()));
+        let _ = std::fs::remove_file(&path);
     }
 }

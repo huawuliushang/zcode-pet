@@ -4,9 +4,13 @@
 //! 目录/用户动画）· 转个身 · 设置… · 重载配置 · 打开 ZCode（找不到则禁用）· 退出。
 //! 左键点托盘 = 切换显隐。
 //!
-//! 事件靠全局 channel 轮询（[`poll_events`]，app 每帧调）——tray-icon/muda 在 Windows
-//! 自带隐藏窗口处理消息，本模块只负责菜单构造与事件翻译。
+//! 事件模型（2026-12-25 改）：两条**阻塞泵线程**收 muda 全局 channel（菜单 + 托盘点击），
+//! 翻译成 [`TrayEvent`] 进本模块队列并 [`crate::platform::wake_ui`]；[`poll_events`]
+//! （app 每帧调）只排空本地队列。旧实现是每帧 try_recv 全局 channel——挂起降载后
+//! 主循环不再按 33ms 醒，托盘点击必须由泵线程主动唤醒，否则「隐藏我」之后托盘就死了。
 //! 图标：优先用 `assets/logo-glm.png` 解码（256×256 RGBA），缺失/解码失败回落占位圆点。
+
+use std::sync::{Mutex, OnceLock};
 
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -92,6 +96,7 @@ impl Tray {
             visible: true,
         };
         tray.refresh_play_menu(menu_actions);
+        ensure_pumps();
         Some(tray)
     }
 
@@ -135,39 +140,71 @@ impl Tray {
     }
 }
 
-/// 轮询托盘/菜单事件（每帧调；非阻塞）。
+/// 本地事件队列（两条泵线程写、主循环排空）。muda 的全局 Receiver 只能有一个消费者，
+/// 泵线程独占它，主循环不再碰全局 channel。
+static TRAY_QUEUE: OnceLock<Mutex<Vec<TrayEvent>>> = OnceLock::new();
+static PUMPS_STARTED: OnceLock<()> = OnceLock::new();
+
+fn queue() -> &'static Mutex<Vec<TrayEvent>> {
+    TRAY_QUEUE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 菜单事件 id → TrayEvent（泵线程与旧 poll 共用的映射）。
+fn map_menu_id(id: &str) -> Option<TrayEvent> {
+    match id {
+        ID_TOGGLE => Some(TrayEvent::ToggleVisible),
+        ID_RESET_POSITION => Some(TrayEvent::ResetPosition),
+        ID_REPLAY => Some(TrayEvent::Replay),
+        ID_FLIP_FACING => Some(TrayEvent::FlipFacing),
+        ID_OPEN_SETTINGS => Some(TrayEvent::OpenSettings),
+        ID_RELOAD_CONFIG => Some(TrayEvent::ReloadConfig),
+        ID_OPEN_ZCODE => Some(TrayEvent::OpenZCode),
+        ID_QUIT => Some(TrayEvent::Quit),
+        other => other
+            .strip_prefix(PLAY_ANIM_PREFIX)
+            .map(|anim| TrayEvent::PlayAnim(anim.to_string())),
+    }
+}
+
+/// 启动两条阻塞泵线程（Tray::new 时调一次）。挂起降载后主循环不再按 33ms 醒，
+/// 托盘/菜单点击必须在这里接收并主动 [`crate::platform::wake_ui`]。
+fn ensure_pumps() {
+    if PUMPS_STARTED.set(()).is_err() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("tray-menu-pump".into())
+        .spawn(|| {
+            let rx = MenuEvent::receiver();
+            while let Ok(ev) = rx.recv() {
+                if let Some(e) = map_menu_id(ev.id.0.as_str()) {
+                    queue().lock().unwrap().push(e);
+                    crate::platform::wake_ui();
+                }
+            }
+        });
+    let _ = std::thread::Builder::new()
+        .name("tray-icon-pump".into())
+        .spawn(|| {
+            let rx = TrayIconEvent::receiver();
+            while let Ok(ev) = rx.recv() {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = ev
+                {
+                    queue().lock().unwrap().push(TrayEvent::ToggleVisible);
+                    crate::platform::wake_ui();
+                }
+            }
+        });
+}
+
+/// 轮询托盘/菜单事件（每帧调；非阻塞，只排空泵线程的本地队列）。
 pub fn poll_events() -> Vec<TrayEvent> {
-    let mut out = Vec::new();
-    while let Ok(ev) = MenuEvent::receiver().try_recv() {
-        let id = ev.id.0.as_str();
-        let mapped = match id {
-            ID_TOGGLE => Some(TrayEvent::ToggleVisible),
-            ID_RESET_POSITION => Some(TrayEvent::ResetPosition),
-            ID_REPLAY => Some(TrayEvent::Replay),
-            ID_FLIP_FACING => Some(TrayEvent::FlipFacing),
-            ID_OPEN_SETTINGS => Some(TrayEvent::OpenSettings),
-            ID_RELOAD_CONFIG => Some(TrayEvent::ReloadConfig),
-            ID_OPEN_ZCODE => Some(TrayEvent::OpenZCode),
-            ID_QUIT => Some(TrayEvent::Quit),
-            other => other
-                .strip_prefix(PLAY_ANIM_PREFIX)
-                .map(|anim| TrayEvent::PlayAnim(anim.to_string())),
-        };
-        if let Some(e) = mapped {
-            out.push(e);
-        }
-    }
-    while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = ev
-        {
-            out.push(TrayEvent::ToggleVisible);
-        }
-    }
-    out
+    let mut q = queue().lock().unwrap();
+    std::mem::take(&mut *q)
 }
 
 /// ZCode 路径探测（§4.6 托盘的探测顺序）：

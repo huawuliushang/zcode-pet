@@ -21,13 +21,14 @@ ZCode 插件体系只有 skills / commands / hooks / MCP / agents，**没有 UI 
 │   core/zcode_state.rs     事件 → 工作状态（纯函数，测试钉契约）             │
 │   stage.rs + core/physics 状态 → 动画 + 气泡 + 拖拽抛掷物理                 │
 │   app.rs + settings.rs    egui 舞台 / 托盘 / 多屏几何 / 点击穿透 / 设置窗   │
-│   video/                  解码 worker + 4 帧环形缓冲（随包最小 ffmpeg.exe） │
+│   video/                  解码 worker + 4 帧环形缓冲（进程内 libvpx，       │
+│                           ffmpeg.exe 仅作回落）                            │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
 - **hook 是独立极小 exe**（`zcode-pet-hook.exe`，由同一 workspace `crates/hook` 构建、无 UI 依赖）：主程序链接 egui/托盘/SQLite 后仅进程初始化就约 80ms，不能放在每次工具调用前的热路径上；hook exe 自身 ~4ms（含 Node spawn 开销实测 p50 ≈17-19ms），直接 process hook 调用，不经过 `cmd.exe`/Node。`zcode-pet.exe hook` 子命令仍保留作备用入口。
-- **零运行时依赖**：动画解码用随包的最小静态 `assets/ffmpeg/ffmpeg.exe`（2.86MB，自建，仅 VP9-alpha 解码+rawvideo 管道，见 `assets/ffmpeg/README.md`）；中文字体（上首软糖体，GB2312 全集）编译期内嵌在主 exe 里；不依赖系统 Node / Electron / 系统字体。
-- 插件体积 ≈ **30MB**（此前 Electron 版约 380MB）；内存（任务管理器「内存」= 专用工作集）idle ≈ **76-79MB**（此前 Electron 200-300MB）；冷启动 <150ms。
+- **零运行时依赖**：动画解码默认**进程内 libvpx**（`rust/crates/pet/lib/vpx.lib`，libvpx 1.16.0 静态链接，BSD-3，许可与重建见 `rust/crates/pet/lib/THIRD_PARTY.md`；WebM 块解析与 VP9-alpha 处理在 `video/webm.rs`/`video/vpx.rs`）；解析失败回落随包的最小静态 `assets/ffmpeg/ffmpeg.exe`（3.61MB，FFmpeg 9.1，自建，仅 VP9-alpha 解码+rawvideo 管道，见 `assets/ffmpeg/README.md`）；中文字体（上首软糖体，GB2312 全集）编译期内嵌在主 exe 里；不依赖系统 Node / Electron / 系统字体。
+- 插件体积 ≈ **30MB**（此前 Electron 版约 380MB）；内存（任务管理器「内存」= 专用工作集，单进程）≈ **77MB**（此前 Electron 200-300MB）；**性能**：搬砖态总占用 ≈30% 单核（0.3.0 的 ffmpeg 子进程方案为 36%），空闲降到 24fps（可配 `performance.idleFps`），**托盘隐藏 / 锁屏 / 熄屏时渲染与解码整体暂停（≈0%）**。冷启动（进程→窗口→首帧动画）≈300-430ms，其中 ~190ms 是 winit/OpenGL 上下文硬成本——README 旧版写的「<150ms」是重写方案的目标值，从未实测达成，以此为准。
 - 手动 `npm start` 不依赖 ZCode、独立常驻；插件拉起的实例绑定宿主生命周期（`ZCODE_PET_BOUND_TO_ZCODE=1`）；hook 连不上时静默退出，不拖慢 ZCode。
 
 ## 目录结构
@@ -186,7 +187,7 @@ ZCODE_PET_SHOT=./shot.png ZCODE_PET_SHOT_EVENT=PermissionRequest rust/target/rel
 ZCODE_PET_SETTINGS_SHOT=./settings.png [ZCODE_PET_SETTINGS_PANE=texts] rust/target/release/zcode-pet.exe # 设置窗
 ```
 
-`ZCODE_PET_ROOT` 可显式指向仓库根（默认从 exe 向上找 `assets/config.default.jsonc`）；`ZCODE_PET_USER_DATA` 可隔离用户数据目录；`ZCODE_PET_FFMPEG` 可覆盖 ffmpeg 路径；`ZCODE_PET_LOG=0` 关日志；`ZCODE_PET_DISABLE_AUTOSTART=1` 禁 hook 自启。
+`ZCODE_PET_ROOT` 可显式指向仓库根（默认从 exe 向上找 `assets/config.default.jsonc`）；`ZCODE_PET_USER_DATA` 可隔离用户数据目录；`ZCODE_PET_FFMPEG` 可覆盖 ffmpeg 路径；`ZCODE_PET_DECODER=ffmpeg` 强制走 ffmpeg 管道（默认进程内 libvpx，仅解析失败才回落）；`ZCODE_PET_LOG=0` 关日志；`ZCODE_PET_DISABLE_AUTOSTART=1` 禁 hook 自启；`ZCODE_PET_TRACE=1` 输出启动/解码分段到 `<userData>/trace.log`（配 `node scripts/perf-sample.mjs` 做 CPU/内存采样，性能调优见 RUST-REWRITE.md「性能优化轮」）；`ZCODE_PET_RENDERER=wgpu`（需 `npm run build -- --features wgpu`）实验性 wgpu 后端——CPU 约减半但内存 +270MB，默认构建不可用。
 
 功能差距清单见 [ROADMAP.md](ROADMAP.md)（Electron 时代文档，Rust 重构见 [RUST-REWRITE.md](RUST-REWRITE.md)）。
 
@@ -196,18 +197,20 @@ ZCODE_PET_SETTINGS_SHOT=./settings.png [ZCODE_PET_SETTINGS_PANE=texts] rust/targ
 - **ZCode 里没反应**：`curl http://127.0.0.1:7411/state` 确认活着 → 插件已启用（或全局 `hooks.enabled` 为 true 且有七条）→ 两种安装方式别同装（先 `npm run uninstall:zcode`）→ 端口被占会有日志「事件桥启动失败」。
 - **插件装了起不来**：安装目录缺 `zcode-pet.exe` / `zcode-pet-hook.exe`、`assets/config.default.jsonc`、`assets/webm/` 或 `assets/ffmpeg/ffmpeg.exe` 即打包不完整，重新 `npm run build:plugin`。
 - **不随 ZCode 退出**：`/state` 看生命周期——手动启动的常驻实例属正常；插件拉起的实例 ZCode 退出后最多 6 秒会退。
-- **动画黑框/不播放**：确认 `assets/ffmpeg/ffmpeg.exe` 在（随包）或设 `ZCODE_PET_FFMPEG`；日志会打 `[zcode-pet] 动画素材缺失`/`解码失败`。
+- **动画黑框/不播放**：默认进程内 libvpx 解码（无需 ffmpeg）；若日志出现「回落 ffmpeg」则确认 `assets/ffmpeg/ffmpeg.exe` 在（随包）或设 `ZCODE_PET_FFMPEG`；日志会打 `[zcode-pet] 动画素材缺失`/`解码失败`。
+- **CPU 占用高**：搬砖态 ≈30% 单核（含解码与渲染，16 线程整机 ≈2%）为正常；空闲自动降 24fps（`performance.idleFps` 可调，30 = 不降）；隐藏/锁屏后应 ≈0%——若隐藏后仍高，确认用的是 0.3.1+。`ZCODE_PET_TRACE=1` + `scripts/perf-sample.mjs` 可分段定位。
 - **配置没生效**：托盘「重载配置」；解析失败看 `<userData>/zcode-pet.log`（常见原因：尾逗号）。
 - **中文变方块/emoji 空白**：字体与 emoji 字体都已内嵌编译进 exe；若自行替换字体需重新 `npm run build`。
 
 ## 参考与来源
 
-| 来源                                                                                              | 是什么                        | 本项目取用了                                                                                           | 许可                                         |
-| ------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| [素材上游](https://github.com/素材上游作者/素材上游)（素材上游项目，作者 素材上游作者）                        | 本地 AI 用量监控 + 多角色桌宠 | **GLM 女仆素材**：24 个 webm + 头像（`port-glm-assets.mjs` 本地转码）；习惯/行为映射灵感               | 代码 Apache-2.0 + Commons Clause；素材非商用 |
-| [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（作者 PC2005-cloud）                           | DSH 侧桌宠插件                | **抛掷物理**（整体移植）、气泡字体（上首软糖体）、640×360 VP9-alpha 几何、套件目录约定                 | MIT                                          |
-| [zcode-fox-widget](https://github.com/pigeon189/zcode-fox-widget)（狐娘小挂件，作者 pigeon189）   | 同型 ZCode 插件挂件           | **架构型**（hooks + 本地服务 + 独立透明浮层）、取证日志、hook 防御、窗口 owner/防冻结经验              | MIT                                          |
-| [FFmpeg](https://ffmpeg.org) 7.1.1 + [libvpx](https://chromium.googlesource.com/webm/libvpx) 1.16 | 随包最小静态解码器            | `assets/ffmpeg/ffmpeg.exe`（自建最小配置，仅 VP9 解码/rawvideo；构建记录见 `assets/ffmpeg/README.md`） | LGPL 2.1+ / BSD；随附许可文本                |
+| 来源                                                                                            | 是什么                                            | 本项目取用了                                                                                                                | 许可                                                 |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| [素材上游](https://github.com/素材上游作者/素材上游)（素材上游项目，作者 素材上游作者）                      | 本地 AI 用量监控 + 多角色桌宠                     | **GLM 女仆素材**：24 个 webm + 头像（`port-glm-assets.mjs` 本地转码）；习惯/行为映射灵感                                    | 代码 Apache-2.0 + Commons Clause；素材非商用         |
+| [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（作者 PC2005-cloud）                         | DSH 侧桌宠插件                                    | **抛掷物理**（整体移植）、气泡字体（上首软糖体）、640×360 VP9-alpha 几何、套件目录约定                                      | MIT                                                  |
+| [zcode-fox-widget](https://github.com/pigeon189/zcode-fox-widget)（狐娘小挂件，作者 pigeon189） | 同型 ZCode 插件挂件                               | **架构型**（hooks + 本地服务 + 独立透明浮层）、取证日志、hook 防御、窗口 owner/防冻结经验                                   | MIT                                                  |
+| [FFmpeg](https://ffmpeg.org) 9.1                                                                | 随包最小静态解码器（libvpx 进程内解码的回落路径） | `assets/ffmpeg/ffmpeg.exe`（自建最小配置，仅 VP9 解码/rawvideo；构建记录见 `assets/ffmpeg/README.md`）                      | LGPL 2.1+；随附 `COPYING.LGPLv2.1`                   |
+| [libvpx](https://chromium.googlesource.com/webm/libvpx) 1.16                                    | 进程内 VP9(-alpha) 解码（静态链接）               | `rust/crates/pet/lib/vpx.lib`（构建配方见 `assets/ffmpeg/README.md` §1；绑定与 WebM 解析见 `video/vpx.rs`/`video/webm.rs`） | BSD-3-Clause；随附 `rust/crates/pet/lib/vpx-LICENSE` |
 
 Rust 依赖清单（`rust/crates/*/Cargo.toml`）：`eframe/egui 0.38`、`windows 0.101`、`rusqlite(bundled)`、`tiny_http`、`tray-icon` + `muda`、`rfd`、`png`、`serde_json`、`winresource`（构建期）。均与代码许可 MIT 兼容；动图素材许可独立。
 
