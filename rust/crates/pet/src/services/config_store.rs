@@ -4,12 +4,14 @@
 //!   - `config.jsonc`（用户偏好）：默认 + 用户层合并（规则见 core::config）。
 //!     只在设置页保存/恢复默认时写入——频率低，且用户可能在里面手写注释和高级字段
 //!     （animations 段），写入走「白名单 + 透传」保护既有内容。
-//!   - `state.json`（运行时状态）：上次停留位置与朝向。拖拽/抛掷**每次停稳**都要记，
-//!     频率高，绝不能混进 config.jsonc——否则用户手写的注释会被反复重写掉。
+//!   - `state.json`（运行时状态）：上次停留位置与朝向、设置窗上次关闭位置。拖拽/抛掷
+//!     **每次停稳**都要记，频率高，绝不能混进 config.jsonc——否则用户手写的注释会被反复
+//!     重写掉。
 //!
-//! 写 state.json 用防抖（1.5s）：拖拽停稳后往往紧跟漫游/小动作，等位置真正静止再落盘；
-//! 退出时 flush 兜底。单进程 Rust 里不做定时器线程：调用方（egui 事件循环）每帧
-//! [`ConfigStore::tick`]，到点自己写——少一条线程、行为更好单测。
+//! 写 state.json：宠物位置/朝向走防抖（1.5s，停稳后往往紧跟漫游/小动作，等真正静止
+//! 再落盘；退出时 flush 兜底）；设置窗关闭位置低频且关窗后可能立即进入挂起/退出，
+//! 由 [`ConfigStore::set_settings_window_position`] 立即写盘。单进程 Rust 里不做定时器
+//! 线程：调用方（egui 事件循环）每帧 [`ConfigStore::tick`]，到点自己写。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -130,6 +132,21 @@ impl ConfigStore {
         self.queue_state_write(now);
     }
 
+    /// 记录设置窗关闭时的外框左上角（屏幕 DIP）并**立即**写盘：关闭设置窗是低频事件，
+    /// 无需防抖；立即写避免桌宠隐藏/挂起或随即退出时丢掉刚关闭的位置。
+    pub fn set_settings_window_position(&mut self, x: f64, y: f64) {
+        let round_js = |v: f64| (v + 0.5).floor();
+        let pos = Position {
+            x: round_js(x),
+            y: round_js(y),
+        };
+        if self.state.settings_window_position == Some(pos) {
+            return;
+        }
+        self.state.settings_window_position = Some(pos);
+        self.write_state();
+    }
+
     fn queue_state_write(&mut self, now: Instant) {
         self.state_pending_since = Some(now);
     }
@@ -214,6 +231,7 @@ fn load_state(state_file: &Path) -> PetState {
     let fallback = PetState {
         last_position: None,
         facing: PetFacing::Left,
+        settings_window_position: None,
     };
     let Ok(src) = std::fs::read_to_string(state_file) else {
         return fallback;
@@ -224,18 +242,21 @@ fn load_state(state_file: &Path) -> PetState {
     let Some(obj) = raw.as_object() else {
         return fallback;
     };
-    let pos = obj.get("lastPosition").and_then(|p| p.as_object()).and_then(|p| {
-        let x = p.get("x").and_then(|v| v.as_f64()).filter(|v| v.is_finite())?;
-        let y = p.get("y").and_then(|v| v.as_f64()).filter(|v| v.is_finite())?;
-        Some(Position { x, y })
-    });
+    let parse_pos = |key: &str| {
+        obj.get(key).and_then(|p| p.as_object()).and_then(|p| {
+            let x = p.get("x").and_then(|v| v.as_f64()).filter(|v| v.is_finite())?;
+            let y = p.get("y").and_then(|v| v.as_f64()).filter(|v| v.is_finite())?;
+            Some(Position { x, y })
+        })
+    };
     let facing = match obj.get("facing").and_then(|f| f.as_str()) {
         Some("right") => PetFacing::Right,
         _ => PetFacing::Left,
     };
     PetState {
-        last_position: pos,
+        last_position: parse_pos("lastPosition"),
         facing,
+        settings_window_position: parse_pos("settingsWindowPosition"),
     }
 }
 
@@ -357,6 +378,21 @@ mod tests {
     }
 
     #[test]
+    fn 设置窗位置立即写盘且能读回() {
+        let (mut s, dir) = store("settingspos");
+        s.set_settings_window_position(640.4, 320.6);
+        // 不走防抖：调用后立刻落盘（四舍五入同 JS Math.round）
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();
+        assert_eq!(saved["settingsWindowPosition"]["x"], 640.0);
+        assert_eq!(saved["settingsWindowPosition"]["y"], 321.0);
+        assert_eq!(
+            load_state(&dir.join("state.json")).settings_window_position,
+            Some(Position { x: 640.0, y: 321.0 })
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn 关闭_persist_position_时不记位置() {
         let (mut s, dir) = store("nopersist");
         let base = s.config().clone();
@@ -389,6 +425,18 @@ mod tests {
         let st = load_state(&dir.join("state.json"));
         assert_eq!(st.last_position, Some(Position { x: 12.0, y: 34.0 }));
         assert_eq!(st.facing, PetFacing::Right);
+        assert!(st.settings_window_position.is_none());
+        // 含设置窗位置
+        std::fs::write(
+            dir.join("state.json"),
+            r#"{"settingsWindowPosition":{"x":500,"y":220}}"#,
+        )
+        .unwrap();
+        let st = load_state(&dir.join("state.json"));
+        assert_eq!(
+            st.settings_window_position,
+            Some(Position { x: 500.0, y: 220.0 })
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

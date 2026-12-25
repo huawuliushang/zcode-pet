@@ -12,6 +12,15 @@
 //!     GWL_STYLE/GWL_EXSTYLE（把 `WS_EX_NOACTIVATE|TOOLWINDOW` 也冲掉），所以每帧
 //!     `sync_pointer_state` 都兜底校验一次样式，缺了立即补回。
 //!
+//! 显隐（2026-12-25 挂起门卡死复盘）：不要用 `ViewportCommand::Visible`。winit 的
+//! `Window::set_visible` 除了 ShowWindow 还会用 `to_window_styles()` 重写整份
+//! GWL_STYLE/GWL_EXSTYLE（写成 `WS_CAPTION|WS_BORDER|...`、丢掉 LAYERED/NOACTIVATE/
+//! TOOLWINDOW/POPUP）——透明失效变「黑底+标题栏」；而且命令要等帧末
+//! `handle_viewport_output` 才应用：挂起帧里处理「显示我」时 `window_visible()` 仍是
+//! false，第二次判定又判成挂起直接 return，恢复全靠后续唤醒（egui 在
+//! `repaint_delay==0` 时还会吞掉新的 wake）。改走 [`set_window_visible`]：直接
+//! ShowWindow 同步生效 + 立即 `apply_window_styles()` 钉回样式，同一帧重查即可落进完整帧。
+//!
 //! 去边框（同一轮回归）：
 //!   - winit 的 `decorations(false)` 不删 `WS_CAPTION`，Win11 DWM 于是按普通窗口画圆角+边框
 //!     （截图里那圈亮线）；同时 egui-winit 对 `decorations(false)` 强制打开 undecorated shadow，
@@ -71,10 +80,10 @@ mod win {
     use windows::Win32::UI::HiDpi::GetDpiForSystem;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, DefWindowProcW, GetCursorPos, GetWindowLongPtrW, GetWindowLongW,
-        SetWindowLongPtrW, SetWindowLongW, SetWindowPos, DEVICE_NOTIFY_WINDOW_HANDLE, GWL_EXSTYLE,
-        GWL_STYLE, GWLP_WNDPROC, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, PBT_POWERSETTINGCHANGE,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, IsIconic,
-        IsWindowVisible, WM_NCCALCSIZE,
+        SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, DEVICE_NOTIFY_WINDOW_HANDLE,
+        GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST,
+        PBT_POWERSETTINGCHANGE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, IsIconic, IsWindowVisible, WM_NCCALCSIZE,
         WM_NCHITTEST, WM_POWERBROADCAST, WM_SHOWWINDOW, WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT,
         WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
         WTS_SESSION_UNLOCK, WS_BORDER, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED,
@@ -211,6 +220,25 @@ mod win {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
+        }
+    }
+
+    /// 显示/隐藏主窗口：直接 Win32 `ShowWindow`，不走 `ViewportCommand::Visible`（原因见模块头注）。
+    /// 同步生效——挂起帧里处理「显示我」后，同一帧的第二次挂起判定就能看到窗口可见并落进完整帧；
+    /// ShowWindow 之后立即 `apply_window_styles()` 把样式位钉回去（不改 LAYERED/NOACTIVATE 等）。
+    /// 隐藏时不 wake（保持挂起，心跳兜底）；显示时补一次 `wake_ui()`（egui 在
+    /// `repaint_delay==0` 时可能吞掉这次请求，心跳会兜住）。
+    pub fn set_window_visible(show: bool) {
+        let Some(hwnd_isize) = HWND_ISIZE.get().copied() else {
+            return;
+        };
+        let hwnd = HWND(hwnd_isize as *mut _);
+        unsafe {
+            let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+        apply_window_styles();
+        if show {
+            wake_ui();
         }
     }
 
@@ -476,6 +504,7 @@ mod stub {
     use super::*;
     pub fn apply_win32_patches(_hwnd_isize: isize) {}
     pub fn apply_window_styles() {}
+    pub fn set_window_visible(_show: bool) {}
     pub fn enumerate_displays() -> DesktopGeometry {
         let area = Rect::new(0.0, 0.0, 1920.0, 1040.0);
         DesktopGeometry {

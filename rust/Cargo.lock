@@ -3621,7 +3621,7 @@ dependencies = [
 
 [[package]]
 name = "zcode-pet"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "eframe",
  "egui",
@@ -3642,7 +3642,7 @@ dependencies = [
 
 [[package]]
 name = "zcode-pet-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3650,11 +3650,11 @@ dependencies = [
 
 [[package]]
 name = "zcode-pet-hook"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "zcode-pet-poc"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "eframe",
  "image-webp",

@@ -115,6 +115,28 @@ impl Default for PerformanceConfig {
     }
 }
 
+/// 字体段：宠物窗（气泡/速度角标/右键菜单）与设置页分开选字体。
+///
+/// 取值语法（校验在 [`config_field_valid`]，不校验字体是否真的装在本机——系统字体
+/// 是否存在由主进程运行时解析，找不到自动回落内置软糖体）：
+///   - `builtin`：内置上首软糖体（默认，exe 内嵌只读段，零额外内存）
+///   - `system-default`：Windows 系统默认 UI 字体（主进程取系统消息字体 + 微软雅黑兜底）
+///   - `system:<系统字体显示名>`：系统已装字体（主进程枚举，mmap 映射加载）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FontsConfig {
+    pub pet: String,
+    pub settings: String,
+}
+
+impl Default for FontsConfig {
+    fn default() -> Self {
+        Self {
+            pet: "builtin".into(),
+            settings: "builtin".into(),
+        }
+    }
+}
+
 /// 完整配置成品（所有字段已填满、已校验）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PetConfig {
@@ -139,6 +161,8 @@ pub struct PetConfig {
     pub token_speed: TokenSpeedConfig,
     /// 渲染性能（空闲降帧）
     pub performance: PerformanceConfig,
+    /// 字体：宠物窗与设置页分开设置
+    pub fonts: FontsConfig,
 }
 
 /// 静止位置（宠物包围盒左上角，屏幕 DIP）。
@@ -157,6 +181,9 @@ pub struct PetState {
     #[serde(rename = "lastPosition")]
     pub last_position: Option<Position>,
     pub facing: PetFacing,
+    /// 设置窗上次关闭时的外框左上角（屏幕 DIP）；None = 从未记录（首次打开居中主屏）。
+    #[serde(rename = "settingsWindowPosition", default, skip_serializing_if = "Option::is_none")]
+    pub settings_window_position: Option<Position>,
 }
 
 // ---------- JSONC 解析 ----------
@@ -337,6 +364,22 @@ fn is_performance_field(v: &Value) -> bool {
         .is_some_and(|fps| (10..=60).contains(&fps))
 }
 
+/// 单个字体槽位取值：builtin / system-default / system:<非空名称>。
+pub fn font_choice_valid(choice: &str) -> bool {
+    choice == "builtin"
+        || choice == "system-default"
+        || choice.strip_prefix("system:").is_some_and(|name| !name.trim().is_empty())
+}
+
+fn is_fonts_field(v: &Value) -> bool {
+    let Some(o) = v.as_object() else { return false };
+    ["pet", "settings"].iter().all(|key| {
+        o.get(*key)
+            .and_then(|c| c.as_str())
+            .is_some_and(font_choice_valid)
+    })
+}
+
 /// 顶层字段校验入口：合法返回 true。设置页保存与读取合并共用，不各写一套。
 pub fn config_field_valid(key: &str, value: &Value) -> bool {
     match key {
@@ -349,12 +392,13 @@ pub fn config_field_valid(key: &str, value: &Value) -> bool {
         "assetPack" => value.is_string(),
         "tokenSpeed" => is_token_speed_field(value),
         "performance" => is_performance_field(value),
+        "fonts" => is_fonts_field(value),
         _ => false, // 未知顶层字段一律不认（也不透传进成品）
     }
 }
 
 /// 已知的顶层字段清单（合并与保存透传都按这份走）。
-pub const CONFIG_KEYS: [&str; 9] = [
+pub const CONFIG_KEYS: [&str; 10] = [
     "pet",
     "physics",
     "animationWeights",
@@ -364,6 +408,7 @@ pub const CONFIG_KEYS: [&str; 9] = [
     "assetPack",
     "tokenSpeed",
     "performance",
+    "fonts",
 ];
 
 /// 断言一份原始对象是**完整合法**的配置（内置默认文件用；非法即安装损坏，直接抛）。
@@ -470,6 +515,14 @@ pub fn merge_config(base: &PetConfig, overlay: Option<&Map<String, Value>>, mut 
                         continue;
                     }
                 warn("配置 performance 段非法，已取默认值");
+            }
+            "fonts" => {
+                if config_field_valid("fonts", raw)
+                    && let Some(v) = section_value::<FontsConfig>(raw) {
+                        out.fonts = v;
+                        continue;
+                    }
+                warn("配置 fonts 段非法，已取默认值");
             }
             _ => {} // 未知顶层字段：忽略（成品只含已知字段）
         }
@@ -702,6 +755,52 @@ mod tests {
         let overlay2 = obj(&serde_json::json!({"performance": {"idleFps": 120}}));
         let out2 = merge_config(&base, Some(&overlay2), |_| warned += 1);
         assert_eq!(out2.performance.idle_fps, 24);
+        assert_eq!(warned, 1);
+    }
+
+    #[test]
+    fn fonts_双槽位默认内置_取值校验与非法回落() {
+        let base = load_defaults();
+        assert_eq!(base.fonts.pet, "builtin");
+        assert_eq!(base.fonts.settings, "builtin");
+        // 两个槽位互不影响
+        let overlay = obj(&serde_json::json!({
+            "fonts": {"pet": "system-default", "settings": "system:Microsoft YaHei & Microsoft YaHei UI"}
+        }));
+        let out = merge_config(&base, Some(&overlay), |_| {});
+        assert_eq!(out.fonts.pet, "system-default");
+        assert_eq!(out.fonts.settings, "system:Microsoft YaHei & Microsoft YaHei UI");
+        // 合法取值
+        assert!(config_field_valid(
+            "fonts",
+            &serde_json::json!({"pet": "builtin", "settings": "system-default"})
+        ));
+        assert!(config_field_valid(
+            "fonts",
+            &serde_json::json!({"pet": "system:Arial", "settings": "builtin"})
+        ));
+        // 非法：缺槽位 / 空 system 名 / 未知取值 / 非字符串
+        assert!(!config_field_valid("fonts", &serde_json::json!({"pet": "builtin"})));
+        assert!(!config_field_valid(
+            "fonts",
+            &serde_json::json!({"pet": "system:", "settings": "builtin"})
+        ));
+        assert!(!config_field_valid(
+            "fonts",
+            &serde_json::json!({"pet": "system:  ", "settings": "builtin"})
+        ));
+        assert!(!config_field_valid(
+            "fonts",
+            &serde_json::json!({"pet": "comic-sans", "settings": "builtin"})
+        ));
+        assert!(!config_field_valid(
+            "fonts",
+            &serde_json::json!({"pet": 1, "settings": "builtin"})
+        ));
+        let mut warned = 0;
+        let bad = obj(&serde_json::json!({"fonts": {"pet": "nope", "settings": "builtin"}}));
+        let out2 = merge_config(&base, Some(&bad), |_| warned += 1);
+        assert_eq!(out2.fonts, FontsConfig::default());
         assert_eq!(warned, 1);
     }
 

@@ -67,7 +67,7 @@ plugins/
     hooks/hooks.json        # 7 事件 → ${ZCODE_PLUGIN_ROOT}\zcode-pet-hook.exe
     zcode-pet.exe           # Rust 主程序（GUI 桌宠；内嵌字体/图标/版本信息；可 `hook` 备用）
     zcode-pet-hook.exe      # 低延迟 hook 入口（~4ms/次，同一 workspace 的同源二进制）
-    assets/                 # config.default.jsonc + webm/ + ffmpeg/ffmpeg.exe
+    assets/                 # config.default.jsonc + logo-glm.png + webm/ + ffmpeg/ffmpeg.exe
 ```
 
 ZCode 里「插件市场 → 添加 → 添加插件市场」粘贴 `D:\git\pet\plugins`，安装后**新建任务**即自动拉起。关键点：
@@ -119,7 +119,7 @@ npm run port:glm -- <解压路径>   # 仓库根 / builds/<版本> / assets 任�
 | 左键点她      | 随机点击回应 + Q 弹                                                   |
 | 按住拖动      | 跟鼠标走，松手按甩出速度抛出（重力 + 反弹）                           |
 | 右键          | 打招呼 / 换个动作 / 摸摸头 / 转个身 / 回初始位置 / **设置** / 隐藏我  |
-| 托盘          | 左键显隐；右键：换个动作、转身、**设置…**、重载配置、打开 ZCode、退出 |
+| 托盘          | 左键打开设置；右键：显示我/隐藏我、换个动作、转身、设置…、重载配置、打开 ZCode、退出 |
 | `/pet` 斜命令 | 查看状态；`/pet dance`、`/pet play <动作名>`（中英文都行）、`reset`   |
 
 「换个动作」打开选择目录：内置 17 个动作带中文名，用户素材按文件名追加。
@@ -128,9 +128,11 @@ npm run port:glm -- <解压路径>   # 仓库根 / builds/<版本> / assets 任�
 
 - **内置默认**：`assets/config.default.jsonc`（带中文注释，唯一默认值来源）。
 - **用户层**：`%APPDATA%/zcode-pet/config.jsonc`，写了的字段**整段替换**默认，支持 `//` 注释；托盘「重载配置」生效。
-- **位置状态**：`<userData>/state.json` 停稳约 1.5 秒防抖写入，重启回原地；设置里可关「记住位置」。
+- **位置状态**：`<userData>/state.json` 停稳约 1.5 秒防抖写入，重启回原地；设置里可关「记住位置」；设置窗位置也在同一文件里，按上次关闭位置恢复（首次打开居中主屏，离屏自动夹回）。
 
-尺寸 `pet.scale` 是相对原尺寸的百分比（默认 100 = 462 DIP 宽，合法 25%–400%）。托盘右键「设置…」打开 egui 设置窗（6 分区：尺寸与位置 / 动画与形象 / 抛掷手感 / 空闲动作权重 / 状态文案 / ZCode），保存即生效；动画池（`animations` 段）设置页不管理，保存时原样透传。「恢复默认」删用户层文件。
+尺寸 `pet.scale` 是相对原尺寸的百分比（默认 100 = 462 DIP 宽，合法 25%–400%）。托盘右键「设置…」打开 egui 设置窗（7 分区：尺寸与位置 / 动画与形象 / 抛掷手感 / 空闲动作权重 / 状态文案 / ZCode / 字体），保存即生效；动画池（`animations` 段）设置页不管理，保存时原样透传。「恢复默认」删用户层文件。
+
+**字体**（`fonts.pet` / `fonts.settings` 两个槽位互不影响）：宠物字体用于气泡 / 速度角标 / 右键菜单，设置页字体用于设置窗；取值 `builtin`（内置上首软糖体，默认，随 exe 内嵌零额外内存）、`system-default`（Windows 系统界面字体 + 微软雅黑兜底）、`system:<显示名>`（系统已装字体，设置页「字体」分区下拉选择；字体文件走 mmap，不占私有内存）。缺字或找不到字体自动回落内置软糖体。
 
 ## 自定义动画与形象
 
@@ -193,12 +195,13 @@ ZCODE_PET_SETTINGS_SHOT=./settings.png [ZCODE_PET_SETTINGS_PANE=texts] rust/targ
 
 ## 排查
 
-- **桌宠不出现**：插件方式要**新建任务**（自动拉起只在 `SessionStart`）或跑 `/pet`；源码方式看 `npm start` 是否在跑、托盘左键点一下。查看 `~/.zcode/zcode-pet/hook.log`（最近 100 行）确认 hook 投递/拉起记录。
+- **桌宠不出现**：插件方式要**新建任务**（自动拉起只在 `SessionStart`）或跑 `/pet`；源码方式看 `npm start` 是否在跑、右键托盘选「显示我」（左键托盘打开设置页）。查看 `~/.zcode/zcode-pet/hook.log`（最近 100 行）确认 hook 投递/拉起记录。
+- **点托盘「显示我/隐藏我」没反应、或窗口变黑底带标题栏/宠物定格**：0.3.1 挂起门 bug，升 0.3.2（旧进程卡住时先任务管理器结束 `zcode-pet.exe` 再开）。
 - **ZCode 里没反应**：`curl http://127.0.0.1:7411/state` 确认活着 → 插件已启用（或全局 `hooks.enabled` 为 true 且有七条）→ 两种安装方式别同装（先 `npm run uninstall:zcode`）→ 端口被占会有日志「事件桥启动失败」。
-- **插件装了起不来**：安装目录缺 `zcode-pet.exe` / `zcode-pet-hook.exe`、`assets/config.default.jsonc`、`assets/webm/` 或 `assets/ffmpeg/ffmpeg.exe` 即打包不完整，重新 `npm run build:plugin`。
+- **插件装了起不来**：安装目录缺 `zcode-pet.exe` / `zcode-pet-hook.exe`、`assets/config.default.jsonc`、`assets/logo-glm.png`、`assets/webm/` 或 `assets/ffmpeg/ffmpeg.exe` 即打包不完整，重新 `npm run build:plugin`。
 - **不随 ZCode 退出**：`/state` 看生命周期——手动启动的常驻实例属正常；插件拉起的实例 ZCode 退出后最多 6 秒会退。
 - **动画黑框/不播放**：默认进程内 libvpx 解码（无需 ffmpeg）；若日志出现「回落 ffmpeg」则确认 `assets/ffmpeg/ffmpeg.exe` 在（随包）或设 `ZCODE_PET_FFMPEG`；日志会打 `[zcode-pet] 动画素材缺失`/`解码失败`。
-- **CPU 占用高**：搬砖态 ≈30% 单核（含解码与渲染，16 线程整机 ≈2%）为正常；空闲自动降 24fps（`performance.idleFps` 可调，30 = 不降）；隐藏/锁屏后应 ≈0%——若隐藏后仍高，确认用的是 0.3.1+。`ZCODE_PET_TRACE=1` + `scripts/perf-sample.mjs` 可分段定位。
+- **CPU 占用高**：搬砖态 ≈30% 单核（含解码与渲染，16 线程整机 ≈2%）为正常；空闲自动降 24fps（`performance.idleFps` 可调，30 = 不降）；隐藏/锁屏后应 ≈0%——若隐藏后仍高，确认用的是 0.3.2+。`ZCODE_PET_TRACE=1` + `scripts/perf-sample.mjs` 可分段定位。
 - **配置没生效**：托盘「重载配置」；解析失败看 `<userData>/zcode-pet.log`（常见原因：尾逗号）。
 - **中文变方块/emoji 空白**：字体与 emoji 字体都已内嵌编译进 exe；若自行替换字体需重新 `npm run build`。
 

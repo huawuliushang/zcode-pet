@@ -55,6 +55,12 @@ fn is_sticky_state(s: WorkState) -> bool {
     matches!(s, WorkState::Thinking | WorkState::Working | WorkState::Result | WorkState::Waiting)
 }
 
+/// 挂起态心跳间隔（ms）：挂起期间每拍只跑 `consume_light`（不渲染、不解码、不排帧）。
+/// 兜住两类卡死：① 唤醒被 egui 吞掉（`request_repaint` 在 `repaint_delay == 0` 时不触发
+/// 回调）；② WTS/电源恢复消息漏收、或外部 ShowWindow 的 `WM_SHOWWINDOW` 唤醒没生效。
+/// 同时让挂起态的 `repaint_delay` 保持非 0，外部 `wake_ui` 的请求才能正常回调。
+const SUSPEND_HEARTBEAT_MS: u64 = 1000;
+
 pub fn run() -> Result<(), String> {
     // 单实例：已有实例在跑 → 唤起它显示桌宠后退出（原 Electron second-instance 语义）
     if platform::acquire_single_instance().is_err() {
@@ -149,6 +155,7 @@ pub fn run() -> Result<(), String> {
     let settings_state = Arc::new(Mutex::new(SettingsWindow::new(
         settings_shot,
         store.user_config_path().to_path_buf(),
+        root.join("assets").join("logo-glm.png"),
     )));
     let show_requested = Arc::new(AtomicBool::new(false));
     let app = PetApp {
@@ -174,10 +181,12 @@ pub fn run() -> Result<(), String> {
         tray: None,
         zcode_exe,
         visible: true,
+        full_frame_done: false,
         show_requested: show_requested.clone(),
         shot,
         trace_ui_marked: 0,
         pending_init: Some(pending),
+        fonts_dirty: false,
     };
     let mut app = app;
     app.say_status_bubble(now);
@@ -193,6 +202,9 @@ pub fn run() -> Result<(), String> {
     let mut options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("zcode-pet")
+            // 设置窗（第二 viewport）没设 icon 时会继承主 viewport 的 icon；不给的话
+            // eframe 会套自己的默认图标（标题栏看到的是通用小窗口，不是 GLM logo）。
+            .with_icon(window_icon(&root))
             .with_transparent(true)
             .with_decorations(false)
             .with_resizable(false)
@@ -226,7 +238,8 @@ pub fn run() -> Result<(), String> {
         "zcode-pet",
         options,
         Box::new(move |cc| {
-            install_fonts(cc);
+            // 字体表按配置构建：默认内置软糖体；宠物/设置页可分别选系统字体（mmap 加载）。
+            crate::fonts::apply_fonts(&cc.egui_ctx, &app.store.config().fonts);
             {
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
                 if let Ok(handle) = cc.window_handle()
@@ -259,6 +272,56 @@ fn texts_map(cfg: &PetConfig) -> HashMap<WorkState, Vec<String>> {
     .into_iter()
     .map(|(k, v)| (k, v.clone()))
     .collect()
+}
+
+/// 窗口图标（设置窗标题栏/任务栏）：读 `assets/logo-glm.png`，整数倍缩到 64×64。
+/// 为什么不直接用 256×256：egui/winit 在 Windows 上只建一个 HICON 并作为 ICON_SMALL，
+/// 标题栏按 16/24/32px 画，64 是 2×/4× 整数倍（200% DPI 下 32px 仍清晰）；素材缺失时
+/// 返回空 `IconData`（eframe 不另设默认图标，保留 exe 资源图标）。
+fn window_icon(root: &std::path::Path) -> egui::IconData {
+    let Some((w, h, rgba)) = crate::tray::decode_png_rgba(&root.join("assets").join("logo-glm.png"))
+    else {
+        return egui::IconData::default();
+    };
+    let (w, h, rgba) = if w == h && w > 64 && w % 64 == 0 {
+        (64, 64, downscale_rgba(&rgba, w, 64))
+    } else {
+        (w, h, rgba)
+    };
+    egui::IconData {
+        rgba,
+        width: w,
+        height: h,
+    }
+}
+
+/// 整数倍盒式平均缩小 RGBA（先按 alpha 预乘再平均、最后反预乘，透明边缘不发黑）。
+fn downscale_rgba(rgba: &[u8], src: u32, dst: u32) -> Vec<u8> {
+    let f = src / dst;
+    let mut out = vec![0u8; (dst * dst * 4) as usize];
+    for y in 0..dst {
+        for x in 0..dst {
+            let mut sum = [0u32; 4];
+            for dy in 0..f {
+                for dx in 0..f {
+                    let i = (((y * f + dy) * src + (x * f + dx)) * 4) as usize;
+                    let a = rgba[i + 3] as u32;
+                    sum[0] += rgba[i] as u32 * a / 255;
+                    sum[1] += rgba[i + 1] as u32 * a / 255;
+                    sum[2] += rgba[i + 2] as u32 * a / 255;
+                    sum[3] += a;
+                }
+            }
+            let o = ((y * dst + x) * 4) as usize;
+            // sum[3]==0（全透明块）时分子也全 0，用 max(1) 兜住除零，输出仍是全 0。
+            let denom = sum[3].max(1);
+            out[o] = (sum[0] * 255 / denom).min(255) as u8;
+            out[o + 1] = (sum[1] * 255 / denom).min(255) as u8;
+            out[o + 2] = (sum[2] * 255 / denom).min(255) as u8;
+            out[o + 3] = (sum[3] / (f * f)) as u8;
+        }
+    }
+    out
 }
 
 fn find_root_dir() -> Result<PathBuf, String> {
@@ -334,7 +397,12 @@ struct PetApp {
     assets: UserAssets,
     tray: Option<Tray>,
     zcode_exe: Option<PathBuf>,
+    /// 显隐意图位：与真实窗口态每拍在 `reconcile_visible_with_window` 里对齐；
+    /// 挂起判定只看真实窗口态，不看它
     visible: bool,
+    /// 跑过至少一次完整帧：首帧时 eframe 还没把窗口 show 出来（创建即隐藏防白闪），
+    /// 不能把首帧判成挂起，否则托盘/用量初始化会被拖到第二帧。
+    full_frame_done: bool,
     /// 单实例唤起请求（二实例 signal → 监听线程置位 → 主循环显示窗口）
     show_requested: Arc<AtomicBool>,
     shot: ShotState,
@@ -342,6 +410,8 @@ struct PetApp {
     trace_ui_marked: u8,
     /// 首帧后初始化的数据包（托盘 + 用量监听延后启动，Step 5 冷启动 −20ms）
     pending_init: Option<PendingInit>,
+    /// 字体配置变更待应用（config 保存/恢复默认/重载时置位，logic 里 set_fonts）
+    fonts_dirty: bool,
 }
 
 /// 首帧后才消费的初始化数据（Tray::new 同步建菜单 ~20ms；UsageWatcher 开 SQLite）。
@@ -605,16 +675,42 @@ impl PetApp {
         }
     }
 
-    // ---------- 托盘事件 ----------
+    // ---------- 显隐 / 托盘事件 ----------
 
-    fn handle_tray_event(&mut self, ctx: &Context, ev: TrayEvent, now: Instant) {
+    /// 显隐统一入口：同步意图位与托盘文案，再走平台层直接 ShowWindow（并重贴窗口样式）。
+    /// 不走 `ViewportCommand::Visible`——winit 的 `set_visible` 会把样式重写成带标题栏、
+    /// 非 LAYERED（透明失效变黑底），且命令帧末才应用（挂起帧里重查仍判定窗口不可见）。
+    fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+        if let Some(t) = &mut self.tray {
+            t.set_visible_state(visible);
+        }
+        platform::set_window_visible(visible);
+    }
+
+    /// 让意图位与托盘文案跟上真实窗口态：外部把窗口显示出来（Win+D 恢复 / shell
+    /// ShowWindow / 外部最小化还原）或外部隐藏/最小化时都同步。挂起判定本身只看真实窗口态，
+    /// 这里只是让托盘菜单文案（隐藏我/显示我）与下一击的切换方向正确。
+    fn reconcile_visible_with_window(&mut self) {
+        if !self.full_frame_done {
+            return; // 首帧前窗口按设计是隐藏的（eframe 防白闪），不是外部显隐
+        }
+        let real = platform::window_visible();
+        if real != self.visible {
+            self.visible = real;
+            if let Some(t) = &mut self.tray {
+                t.set_visible_state(real);
+            }
+        }
+    }
+
+    fn handle_tray_event(&mut self, ev: TrayEvent, now: Instant) {
         match ev {
             TrayEvent::ToggleVisible => {
-                self.visible = !self.visible;
-                ctx.send_viewport_cmd(ViewportCommand::Visible(self.visible));
-                if let Some(t) = &mut self.tray {
-                    t.set_visible_state(self.visible);
-                }
+                // 按真实窗口态切（不是翻意图位）：外部隐藏/最小化后点托盘总是「显示」，
+                // 不会因意图位与窗口不同步而先翻成隐藏、得再点一次
+                let want = !platform::window_visible();
+                self.set_visible(want);
             }
             TrayEvent::ResetPosition => self.stage.reset_position(now),
             TrayEvent::Replay => self.stage.replay(&mut self.rng, now),
@@ -642,7 +738,12 @@ impl PetApp {
     /// 刷新托盘。设置保存/恢复默认/素材操作/托盘重载都走这里。
     fn apply_config(&mut self, cfg: PetConfig, now: Instant) {
         self.texts = texts_map(&cfg);
+        // 字体段变了才重建字体表（普通保存不重置字形图集）
+        let fonts_changed = cfg.fonts != self.stage.cfg.fonts;
         self.stage.apply_config(cfg.clone());
+        if fonts_changed {
+            self.fonts_dirty = true;
+        }
         self.assets.rescan(&self.stage.cfg.asset_pack);
         self.stage.set_menu_actions(self.assets.user_anims());
         if let Some(t) = &mut self.tray {
@@ -723,9 +824,12 @@ impl PetApp {
             return;
         }
         let shared = self.settings.clone();
+        // 上次关闭位置（state.json）仍在屏内就原样恢复，离屏夹回，首次居中主屏。
+        let saved_pos = self.store.state_snapshot().settings_window_position;
+        let win_pos = settings::resolve_window_position(saved_pos, &self.stage.geo);
         ctx.show_viewport_deferred(
             settings::viewport_id(),
-            settings::viewport_builder(),
+            settings::viewport_builder(Some(win_pos)),
             move |ui, _class| {
                 if let Ok(mut st) = shared.lock() {
                     settings::draw(ui, &mut st);
@@ -944,6 +1048,9 @@ impl PetApp {
                     self.handle_act(format!("preview {anim}"), now);
                 }
             }
+            SettingsOp::SaveWindowPos(pos) => {
+                self.store.set_settings_window_position(pos.x, pos.y);
+            }
         }
     }
 
@@ -981,9 +1088,8 @@ impl PetApp {
                 crate::stage::Command::SaveFacing(f) => self.store.set_facing(f, now),
                 crate::stage::Command::OpenSettings => self.open_settings_to(None),
                 crate::stage::Command::HideWindow => {
-                    // visible 与窗口实际状态保持一致：挂起判定读它，漏改会「隐藏了还在烧 CPU」
-                    self.visible = false;
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    // 走统一显隐入口：ShowWindow 同步隐藏 + 同步托盘文案
+                    self.set_visible(false);
                 }
             }
         }
@@ -994,7 +1100,8 @@ impl PetApp {
     /// 桥事件 / /act 点播 / 托盘 / 用量样本——挂起期间也要消费的部分：
     /// /state 快照保持新鲜、托盘「显示我」能穿过挂起、收工样本不丢。
     /// 显示热插拔 / 设置 ops / 输入 / 舞台 / 渲染不在内（只属于完整帧）。
-    fn consume_light(&mut self, ctx: &Context, now: Instant) {
+    /// `App::logic`（含最小化时 eframe 只跑逻辑拍的路径）与 `ui()` 都会调它。
+    fn consume_light(&mut self, now: Instant) {
         // 1) 桥事件
         let events: Vec<(ZCodeHookEvent, Value)> = self.event_rx.try_iter().collect();
         for (ev, payload) in events {
@@ -1008,7 +1115,7 @@ impl PetApp {
         // 2.2) 托盘事件
         let tray_events = tray::poll_events();
         for ev in tray_events {
-            self.handle_tray_event(ctx, ev, now);
+            self.handle_tray_event(ev, now);
         }
         // 2.5) 用量样本（live/final 门控与渲染端 token-speed 逻辑同款）
         let samples: Vec<TokenSpeedSample> = self.usage_rx.try_iter().collect();
@@ -1241,7 +1348,7 @@ impl PetApp {
                 egui::pos2(margin + size / 2.0, y),
                 egui::Align2::CENTER_CENTER,
                 badge,
-                egui::FontId::proportional(f.max(10.0)),
+                crate::fonts::pet_font_id(f.max(10.0)),
                 Color32::from_rgb(255, 200, 60),
             );
         }
@@ -1254,7 +1361,7 @@ impl PetApp {
 
     fn draw_bubble(&self, painter: &egui::Painter, margin: f32, size: f32) {
         let f = (self.stage.size * 0.0455).round() as f32;
-        let font = egui::FontId::proportional(f.max(11.0));
+        let font = crate::fonts::pet_font_id(f.max(11.0));
         let text = &self.stage.bubble.text;
         // 用 galley 量文本尺寸（包含换行）
         let max_w = (size * 16.0).min(size + 2.0 * margin - 8.0);
@@ -1299,6 +1406,8 @@ impl PetApp {
             .order(egui::Order::Foreground);
 
         let resp = area.show(ui.ctx(), |ui2| {
+            // 右键菜单属于宠物窗一侧：文字样式切到「宠物字体」家族
+            crate::fonts::apply_pet_family_to_ui(ui2);
             egui::Frame::popup(ui2.style())
                 .fill(Color32::from_rgb(250, 250, 250))
                 .show(ui2, |ui3| {
@@ -1385,20 +1494,33 @@ impl PetApp {
 }
 
 impl eframe::App for PetApp {
+    /// 逻辑拍：eframe 在 `ui()` 之前都会先调这里；窗口最小化时 eframe 只跑逻辑拍不跑
+    /// `ui()`（`ViewportInfo::visible()` 看 minimized/occluded）——托盘/桥事件与单实例
+    /// 唤起必须在这里也消费，否则最小化后连托盘「显示我」都收不到、窗口永远捞不回来。
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        // 单实例唤起：二实例请求显示桌宠（原 second-instance → show()）
+        if self.show_requested.swap(false, Ordering::SeqCst) {
+            self.set_visible(true);
+        }
+        self.reconcile_visible_with_window();
+        // 设置窗 ops 在 logic 也排一次：关窗位置落盘这类操作在桌宠隐藏（ui 提前 return）时
+        // 仍必须执行；放 consume_light 前，避免同帧 Quit 直接 exit 漏掉未处理的写盘。
+        self.process_settings_ops(ctx, now);
+        self.consume_light(now);
+        if self.fonts_dirty {
+            self.fonts_dirty = false;
+            crate::fonts::apply_fonts(ctx, &self.store.config().fonts);
+            ctx.request_repaint();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
         if self.trace_ui_marked == 0 {
             self.trace_ui_marked = 1;
             crate::trace::mark("首帧 ui 进入");
-        }
-        // ---- 单实例唤起：二实例请求显示桌宠（原 second-instance → show()）----
-        if self.show_requested.swap(false, Ordering::SeqCst) {
-            self.visible = true;
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            if let Some(t) = &mut self.tray {
-                t.set_visible_state(true);
-            }
         }
         // ---- 自检截图推进（ZCODE_PET_SHOT）----
         if let Some(path) = self.shot.path.clone() {
@@ -1430,29 +1552,32 @@ impl eframe::App for PetApp {
                 });
             }
         }
-        // ---- 挂起降载：窗口隐藏（托盘「隐藏我」）或系统挂起（锁屏/会话断开/熄屏）时，
-        // 跳过舞台推进/解码消费/绘制且**不排下一帧**——恢复只能靠 wake_ui（托盘泵线程/
-        // 桥线程/wndproc 的 resume 事件）。轻事件仍在本帧消费（/state 新鲜、托盘可唤醒）；
-        // 设置窗开着时不挂起（它是独立 viewport，ops 队列靠主循环排水）。
-        // 实测基线：隐藏后旧实现仍 ~13% 单核（pet 7.8% + ffmpeg 5.2%），这里归零。
+        // ---- 挂起降载：窗口不可见（托盘/右键「隐藏我」、外部隐藏、最小化）或系统挂起
+        // （锁屏/会话断开/熄屏）时，跳过舞台推进/解码消费/绘制且**不排正常帧**；轻事件仍在
+        // `logic`/本帧消费（/state 新鲜、托盘可唤醒）；设置窗开着时不挂起（独立 viewport 的
+        // ops 队列靠主循环排水）。
+        // 判定只认真实窗口态（`window_visible`）+ 系统挂起，不叠「意图位」：外部把窗口显示
+        // 出来（Win+D 恢复 / shell ShowWindow）也能立刻恢复，不会被陈旧意图卡死。
+        // 首帧例外：eframe 建窗先隐藏（防白闪）、首帧画完才 show，不能把首帧判成挂起。
+        // 实测基线：隐藏后旧实现仍 ~13% 单核（pet 7.8% + ffmpeg 5.2%），挂起门后归零；
+        // 心跳（1s）只跑 consume_light，不渲染不解码。
+        let window_visible = platform::window_visible() || !self.full_frame_done;
         let settings_open = self.settings.lock().map(|s| s.open).unwrap_or(false);
-        if is_suspended(
-            self.visible,
-            platform::window_visible(),
-            platform::suspended_by_system(),
-            settings_open,
-        ) {
-            self.consume_light(&ctx, now);
+        if is_suspended(window_visible, platform::suspended_by_system(), settings_open) {
+            self.consume_light(now);
+            let window_visible = platform::window_visible() || !self.full_frame_done;
             let settings_open = self.settings.lock().map(|s| s.open).unwrap_or(false);
-            if is_suspended(
-                self.visible,
-                platform::window_visible(),
-                platform::suspended_by_system(),
-                settings_open,
-            ) {
-                return; // 保持挂起：不 request_repaint_after，事件循环睡到下一个 wake
+            if is_suspended(window_visible, platform::suspended_by_system(), settings_open) {
+                // 保持挂起：不渲染不解码，但每拍兜底——
+                //   · 1s 心跳：唤醒被 egui 吞掉（repaint_delay==0）/ WTS·电源恢复消息漏收 /
+                //     外部 ShowWindow 没触发有效唤醒时，最多 1s 后重新检查窗口态自愈；
+                //   · 心跳也让 repaint_delay 保持非 0，外部 wake_ui 的请求能正常回调；
+                //   · 顺手重贴样式（外部/系统改动兜底；幂等，无变化不写回）。
+                platform::apply_window_styles();
+                ctx.request_repaint_after(Duration::from_millis(SUSPEND_HEARTBEAT_MS));
+                return;
             }
-            // 同帧被唤醒（典型：托盘「显示我」）→ 落进下面的完整帧
+            // 同帧被唤醒（典型：托盘「显示我」/ 外部 ShowWindow 已同步生效）→ 落进完整帧
         }
 
         let dt = now.duration_since(self.last_tick).as_secs_f64();
@@ -1464,8 +1589,8 @@ impl eframe::App for PetApp {
         let cursor_inside = platform::cursor_in_rect(&ctx, hit);
         platform::sync_pointer_state(cursor_inside, self.stage.input_busy());
 
-        // 1-2.5) 轻事件消费（桥 / 点播 / 托盘 / 用量）
-        self.consume_light(&ctx, now);
+        // 1-2.5) 轻事件消费（桥 / 点播 / 托盘 / 用量；logic() 已消费过则此处为空操作）
+        self.consume_light(now);
         // 2.7) 显示热插拔（WM_DISPLAYCHANGE）：重算几何并夹回
         if platform::take_display_changed() {
             self.stage.update_geometry(platform::enumerate_displays());
@@ -1493,6 +1618,8 @@ impl eframe::App for PetApp {
 
         // 8) 渲染
         self.draw(ui, now);
+        // 完整帧跑过：之后挂起判定直接采信真实窗口态（首帧时窗口尚未 show）
+        self.full_frame_done = true;
         if self.trace_ui_marked == 1 {
             // 首帧渲染完成：现在才做托盘 + 用量监听（数据在 pending_init，
             // 冷启动路径因此少 ~20ms 同步初始化，窗口更早出现）
@@ -1567,46 +1694,35 @@ fn label_for(anim: &str, actions: &[zcode_pet_core::actions::MergedAction]) -> S
     anim.to_string()
 }
 
-/// 挂起判定（纯函数，可测）：窗口不可见（托盘「隐藏我」或外部隐藏——`window_visible`
-/// 读真实窗口态兜底）或系统挂起（锁屏/会话断开/熄屏）时整体暂停渲染与解码；
-/// 设置窗开着时例外——它是独立 viewport，ops 队列靠主循环排水，挂起会让设置页按钮
-/// 「点了没反应」。
-fn is_suspended(visible: bool, window_visible: bool, sys_suspended: bool, settings_open: bool) -> bool {
-    (sys_suspended || !visible || !window_visible) && !settings_open
-}
-
-/// 内嵌中文字体：上首软糖体（GB2312 全集 6763 汉字 + ASCII + 标点，4.1MB）。
-///
-/// 为什么内嵌而不是运行时读 + 不再加载 Noto Sans SC：
-///   - 字体是 RSS 大头：Phase 1 实测两张中文字体全量驻留 ~25MB（Noto VF 17.8MB +
-///     软糖体 4.1MB + 字形图集），是 RSS 门禁 ≤100MB 的最后一根稻草；
-///   - 软糖体自身已覆盖 GB2312 全部 6763 汉字与 ASCII/中文标点，默认文案、全部 UI
-///     标签与日常中文输入都在覆盖内；原先的 Noto 回落只是为了极罕用字，代价 17.8MB
-///     不值得，也不该依赖 C:/Windows/Fonts 下某个可能存在也可能不存在的系统字体；
-///   - `from_static` 直接引用 exe 里的只读段（file-backed pages），不再 `fs::read`
-///     复制一份 4MB 到私有堆，私有内存 ≈ 0；emoji 仍由 egui 自带等宽 emoji 字体兜底。
-fn install_fonts(cc: &eframe::CreationContext<'_>) {
-    const RUANTANG: &[u8] = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../assets/上首软糖体.ttf"
-    ));
-    let mut fonts = egui::FontDefinitions::default();
-    fonts
-        .font_data
-        .insert("ruantang".into(), egui::FontData::from_static(RUANTANG).into());
-    // 比例字体首选软糖体；等宽（设置页文案编辑框）也用软糖体——软糖体含 ASCII 与
-    // 中文，比默认 Hack 没有中文再回落更一致，也省掉一份字体数据。
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        let list = fonts.families.entry(family).or_default();
-        list.insert(0, "ruantang".into());
-    }
-    cc.egui_ctx.set_fonts(fonts);
+/// 挂起判定（纯函数，可测）：只看真实窗口可见性（`window_visible` 读
+/// `IsWindowVisible && !IsIconic`）与系统挂起（锁屏/会话断开/熄屏）——不再叠「显隐意图位」，
+/// 外部显示/恢复都能直接解除挂起。设置窗开着时例外——它是独立 viewport，ops 队列靠主循环
+/// 排水，挂起会让设置页按钮「点了没反应」。
+fn is_suspended(window_visible: bool, sys_suspended: bool, settings_open: bool) -> bool {
+    (sys_suspended || !window_visible) && !settings_open
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{idle_eligible_state, idle_frame_interval, is_suspended};
+    use super::{downscale_rgba, idle_eligible_state, idle_frame_interval, is_suspended, window_icon};
     use std::time::Duration;
+
+    #[test]
+    fn 窗口图标_从logo缩到64且透明边缘不发黑() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..");
+        let icon = window_icon(&root);
+        assert_eq!((icon.width, icon.height), (64, 64));
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+
+        // 2×2 盒式缩小：左上不透明红 + 其余透明 → 平均 alpha=63，rgb 仍须为纯红（不混黑）
+        let src = [255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let out = downscale_rgba(&src, 2, 1);
+        assert_eq!(out[0], 255, "预乘平均后反预乘：红通道保持 255");
+        assert_eq!(out[3], 63, "alpha 为 255/4=63");
+    }
 
     #[test]
     fn 空闲降帧的状态门槛_idle_done_error_允许_进行中不降() {
@@ -1636,12 +1752,11 @@ mod tests {
 
     #[test]
     fn 挂起判定_隐藏与系统挂起_设置窗开着不挂() {
-        assert!(is_suspended(false, true, false, false), "托盘隐藏 → 挂起");
-        assert!(is_suspended(true, false, false, false), "外部隐藏（真实窗口态）→ 挂起");
-        assert!(is_suspended(true, true, true, false), "锁屏/熄屏 → 挂起");
-        assert!(is_suspended(false, false, true, false), "隐藏+锁屏 → 挂起");
-        assert!(!is_suspended(true, true, false, false), "可见且系统正常 → 不挂");
-        assert!(!is_suspended(false, false, true, true), "设置窗开着 → 不挂（ops 要排水）");
-        assert!(!is_suspended(false, false, false, true), "隐藏但设置窗开着 → 不挂");
+        assert!(is_suspended(false, false, false), "窗口不可见（托盘隐藏/外部隐藏/最小化）→ 挂起");
+        assert!(is_suspended(true, true, false), "锁屏/熄屏 → 挂起");
+        assert!(is_suspended(false, true, false), "隐藏+锁屏 → 挂起");
+        assert!(!is_suspended(true, false, false), "可见且系统正常 → 不挂");
+        assert!(!is_suspended(false, true, true), "设置窗开着 → 不挂（ops 要排水）");
+        assert!(!is_suspended(false, false, true), "隐藏但设置窗开着 → 不挂");
     }
 }

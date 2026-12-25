@@ -407,8 +407,8 @@ rust/
   自动绑定每 2s 探活、2s 内不并发扫描、连续 3 次找不到退出、ZCode 重启找到新 PID 自动改绑；
   `ZCODE_PET_OWNER_PID` 非法值忽略。
 - **单实例**：第二实例唤起已有实例显示桌宠并退出（不重复启动）。
-- **托盘**：左键切换显隐；菜单项文案随可见状态更新；「打开 ZCode」不可用时禁用并带提示；
-  `退出` 清理后退出。
+- **托盘**：左键打开设置页（2026-12-25 改，原为切换显隐）；显隐在右键菜单「隐藏我/显示我」，
+  文案随可见状态更新；「打开 ZCode」不可用时禁用并带提示；`退出` 清理后退出。
 - **旧版本插件缓存清扫**：自身目录名 `parseVersion` 失败则跳过（源码/发行目录布局）；
   只删严格更旧同级目录；删除用带重试的后序删除并 `exists` 复核；失败记日志下次重试。
 - **日志**：`<userData>/zcode-pet.log`，`ZCODE_PET_LOG=0` 关闭；5MiB 启动轮转 `.1`；
@@ -462,7 +462,7 @@ rust/
   ZCODE_PET_LOG=0）；watchdog.rs（bound 模式 2s 探活/连续 3 次找不到退出/显式
   ZCODE_PET_OWNER_PID 即死即退/重启改绑，platform::process_alive OpenProcess 口径）；
   tray.rs（tray-icon+muda：显隐/回初始位/换个动作子菜单动态刷新/转身/设置/重载配置/
-  打开 ZCode 探测禁用/退出；左键切显隐；占位圆点图标）；WM_DISPLAYCHANGE 热插拔
+  打开 ZCode 探测禁用/退出；左键打开设置页（原切显隐）；占位圆点图标）；WM_DISPLAYCHANGE 热插拔
   （platform 置位→app 重算几何）；ZCODE_PET_SHOT 截图自检（egui 0.38
   `request_screenshot` 回调 + png 编码，预乘反解直 alpha）。**测试 175 全绿
   （pet 43 + core 113 + hook 19），clippy 0 告警**。
@@ -678,6 +678,98 @@ ownerPid}`（watchdog 共享 AtomicI64，语义同原 TS）；旧版本插件缓
    已知边角（未做）：启动时已锁屏/熄屏感知不到（两个挂起标志只由转换消息置位，
    启动时已锁屏会在锁屏桌面白跑 30fps 到第一次解锁）；`.gitignore` 之外的旧 dev 市场
    清单（`D:\git\pet\plugins\marketplace.json` 0.3.0、镜像 0.2.8）已随手同步到 0.3.1。
+
+### 0.3.2 挂起门卡死复盘（2026-12-25 晚）
+
+真机现象：隐藏/显示一次后窗口变成「系统标题栏 + 黑底、宠物定格」；再点托盘干脆看不见。
+进程仍活着（PID 在、hook 照常投递），但 `state.json` 不再更新——主循环从 15:04:18 起没再跑
+过完整帧。四条叠在一起：
+
+1. **winit `set_visible` 重写样式**：`ViewportCommand::Visible` → winit `apply_diff` 用
+   `to_window_styles()` 重写 `GWL_STYLE/GWL_EXSTYLE`（`WS_CAPTION|WS_BORDER|...`，丢掉
+   `WS_POPUP/WS_EX_LAYERED/NOACTIVATE/TOOLWINDOW`）→ 透明失效变黑底 + 标题栏；
+   `apply_window_styles()` 只在完整帧里跑，帧不再来就永远修不回去。
+2. **命令帧末才应用**：`Visible(true)` 在 `handle_viewport_output` 才 ShowWindow；挂起帧里
+   `consume_light` 处理「显示我」后，第二次 `is_suspended` 仍看到 `window_visible()==false`
+   → 提前 return（不排帧）。
+3. **意图位与真实窗口态做「与」**：旧 `is_suspended = (sys || !self.visible || !window_visible)`；
+   外部 ShowWindow（Win+D 恢复 / shell）把隐藏窗口显示出来后 `self.visible` 仍是 false →
+   永远挂起（黑底窗口定格）。
+4. **egui 吞唤醒**：`request_repaint` 只在 `delay < repaint_delay` 时回调；挂起帧里
+   `repaint_delay==0` 时 `wake_ui()` / `WM_SHOWWINDOW` 的唤醒都不触发回调，挂起分支也没有
+   任何定时兜底。
+
+修法（0.3.2）：
+
+- 显隐不再走 `ViewportCommand::Visible`：`platform::set_window_visible` 直接
+  `ShowWindow(SW_SHOWNOACTIVATE/SW_HIDE)` + 立即 `apply_window_styles()`——同步生效，同一帧
+  重查即可落进完整帧，样式位不被 winit 冲掉。
+- `is_suspended` 只看真实窗口可见性 + 系统挂起（+ 设置窗例外）；`self.visible` 退为托盘
+  文案/切换基准，`reconcile_visible_with_window` 每拍对齐真实态，`ToggleVisible` 按真实可见性
+  定方向；首帧用 `full_frame_done` 豁免（eframe 建窗先隐藏防白闪）。
+- 挂起分支保留轻事件消费，并加 **1s 心跳** `request_repaint_after(1000ms)` + 顺手
+  `apply_window_styles()`：唤醒被吞/漏收都能自愈，且心跳让 `repaint_delay` 保持非 0，
+  `wake_ui()` 能正常回调。
+- 实现 `App::logic`（eframe 在 `ui()` 前先调；最小化时只跑 logic、不跑 `ui()`）：
+  `show_requested` + `reconcile` + `consume_light` 都在 logic 先跑，最小化后托盘「显示我」
+  也能把窗口捞回来。
+- 顺带修：tray-icon 默认 `menu_on_left_click=true`，左键既发 Click 又弹菜单——在菜单里再点
+  「显示我/隐藏我」就是两次 `ToggleVisible`（翻两次 = 没反应）；改
+  `.with_menu_on_left_click(false)`（右键菜单）。**后续（2026-12-25 晚）左键行为改为打开
+  设置页**（`Click(Left,Up)` → `TrayEvent::OpenSettings`），显隐只走右键菜单的「隐藏我/显示我」。
+  右键菜单「隐藏我」经统一入口顺带刷新托盘文案。
+
+验证（0.3.2，真机 4K@200%）：`verify` 全绿（pet 65 + core 114 + hook 20，clippy 0 告警；
+1 个 ignored 是速度基准）。托盘左键显隐往返 ×5：样式位始终 `WS_POPUP|WS_EX_LAYERED|
+WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE`、无 `WS_CAPTION`；外部 `ShowWindow` 隐藏/显示（旧卡死
+路径）→ 隐藏 CPU **0.0%**（3–5s 采样 avg/max 均 0.0）、显示 ≈31%；`SW_MINIMIZE`（iconic）
+→ 托盘点击恢复 ≈30%；隐藏期间 SessionStart 事件仍更新 `/state`，恢复后 `state.json` 正常落盘。
+
+同轮 logo 修复（2026-12-25 晚）：设置页左上品牌位原用 emoji `🧹`，但 egui 自带
+`NotoEmoji-Regular` 子集没有 U+1F9F9 → 白框空白；`🧩`（ZCode 分区图标）同样缺字形改 `🔌`。
+改为与旧 Electron 版一致：设置窗首次绘制时解码 `assets/logo-glm.png` 上纹理（圆角 13px
+裁切、失败回落 `🐠`）；托盘图标读同一文件。真机托盘没 logo 的根因是
+`scripts/build-plugin.mjs` 的随包素材清单漏了 `assets/logo-glm.png`（104KB），
+插件缓存里只有 config/webm/ffmpeg → `load_tray_icon` 回落占位圆点。打包脚本已补校验+拷贝。
+另外设置窗**标题栏**显示的是 Windows 通用应用图标：`NativeOptions.viewport` 没设
+`with_icon`，根 viewport 的 `builder.icon` 为 None，子 viewport（设置窗）继承不到图标，
+winit 注册的窗口类 `hIcon` 又是 0 → 系统回落通用图标（不是 eframe 默认 hexagon）。
+现在 `app.rs` 读 `assets/logo-glm.png` 按 4×4 盒式平均（预乘 alpha）缩 64×64 设到根
+viewport 的 `with_icon`，设置 viewport 继承之（真机 `WM_GETICON` 已拿到 small/big HICON）。
+
+设置窗位置记忆（同晚）：原来 `settings::viewport_builder()` 从不传 `position`，第二 viewport
+每次都在左上角冒出。现在 `state.json` 增加 `settingsWindowPosition`（外框左上角，屏幕 DIP，
+即 egui points）；`draw` 收到 `close_requested` 时取 `i.viewport().outer_rect.min` 投
+`SettingsOp::SaveWindowPos`，主循环 `ConfigStore::set_settings_window_position` 立即写盘
+（不走防抖：关窗低频，且关窗后可能马上挂起/退出）；`present_settings` 里
+`resolve_window_position(saved, geo)` 决定位置：记录点仍在工作区并集内→原样恢复，离屏
+（拔显示器/换分辨率）→夹回最近工作区并尽量整窗可见，无记录→主屏工作区居中。设置 ops
+排水在 `logic()` 里也跑一次（`ui()` 挂起时提前 return 且 Quit 在 consume_light 直接 exit），
+保证桌宠隐藏时关设置窗也能落盘。实测（4K@200%）：首次居中物理 (1180,432)，移到物理
+(560,240) 关窗→state 记 DIP (280,120)→重启恢复到物理 (560,240)。重打包后同步到
+cache 0.3.2 并重启桌宠。
+
+字体设置与双槽位（2026-12-25 晚）：设置页新增第 7 分区「字体」，`fonts.pet` 与 `fonts.settings`
+两个槽位互不影响（`builtin` 内置软糖体 / `system-default` Windows 系统界面字体 /
+`system:<显示名>` 系统字体库）。实现要点（`rust/crates/pet/src/fonts.rs`）：
+- 宠物窗文字（气泡、速度角标、右键菜单）走自定义 `FontFamily::Name("pet")`，设置窗继续用
+  egui 默认 `Proportional`/`Monospace`——同一 Context 两套字体族，互不干扰；两套各自回退链
+  `选中字体 → 内置软糖体 → Ubuntu-Light（等宽再走 Hack）→ egui-icons/NotoEmoji/emoji-icon-font`。
+- 系统字体枚举走注册表 `HKLM/HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`
+  （显示名去 `(TrueType)` 后缀、TTC 取 face 0），默认字体取 `SPI_GETNONCLIENTMETRICS.lfMessageFont`
+  并对 `Microsoft YaHei & Microsoft YaHei UI` 这类组合名按 `&` 拆别名匹配；`system-default`
+  先系统消息字体再补 `msyh.ttc` 作中文兜底（Segoe UI 系不含 CJK）。
+- **系统字体文件用 `CreateFileMappingW`+`MapViewOfFile` 只读 mmap**，经
+  `FontData::from_blob` 交给 epaint：页是共享文件页，不进私有提交——实测 4K@200% 下
+  `system-default`（含 19.7MB `msyh.ttc`）与 `builtin` 私有内存 125.8MB vs 125.6MB（≈持平），
+  不选系统字体时不碰注册表/不映射文件（启动零开销）；两槽位选同一文件共享同一映射。
+- 保存/恢复默认/重载配置在 `apply_config` 比较 `fonts` 段，变了才置 `fonts_dirty`，由 `logic()`
+  调 `apply_fonts` 即时切换（不动的保存不重建字形图集）；runtime 找不到字体/映射失败只告警并
+  回落内置。设置页预览示例用 ⚡（🧱 不在 egui emoji 子集里，一直是无字形字）。
+- 验证：verify 全绿（pet 77 + core 115 + hook 20，clippy 0 告警；含注册表枚举/系统默认字体名/
+  mmap 字节一致/字体配置双槽位校验单测）；`ZCODE_PET_SETTINGS_PANE=fonts` 截图确认 7 分区 UI
+  与 203 个系统字体；`fonts.settings=system-default` 设置窗变系统字体；`fonts.pet=system-default`
+  气泡截图变系统字体而设置窗保持软糖体（槽位独立）。重打包同步 cache 0.3.2 并重启。
 
 ---
 

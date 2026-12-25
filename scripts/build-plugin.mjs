@@ -14,6 +14,7 @@
  *   assets/config.default.jsonc   默认配置（唯一默认值来源）
  *   assets/webm/                  动画素材（原 webm，15.77MB）
  *   assets/ffmpeg/                随包最小 ffmpeg.exe（3.61MB，FFmpeg 9.1，含 LGPL 许可文本）
+ *   assets/logo-glm.png           设置页品牌头像 + 托盘图标（运行期按 assets/ 路径读，必须随包）
  *
  * 不再打包：Electron runtime（~350MB）、app/lib、notify 脚本、
  * 上首软糖体.ttf（已 `include_bytes!` 进 exe；仓库里仍保留原文件供构建/换字体）。
@@ -62,6 +63,9 @@ if (
 if (!existsSync(join(ROOT, 'assets', 'ffmpeg', 'ffmpeg.exe'))) {
   fail('找不到随包 assets/ffmpeg/ffmpeg.exe（见 assets/ffmpeg/README.md）');
 }
+if (!existsSync(join(ROOT, 'assets', 'logo-glm.png'))) {
+  fail('找不到 assets/logo-glm.png（设置页头像与托盘图标；先跑 npm run port:glm）');
+}
 const hooksSrc = join(SRC_PLUGIN, 'hooks', 'hooks.json');
 if (!existsSync(hooksSrc)) {
   fail('找不到 plugin/hooks/hooks.json');
@@ -94,6 +98,7 @@ cpSync(HOOK_EXE_SRC, join(OUT, HOOK_EXE_NAME));
 const ASSETS = join(OUT, 'assets');
 mkdirSync(ASSETS, { recursive: true });
 cpSync(join(ROOT, 'assets', 'config.default.jsonc'), join(ASSETS, 'config.default.jsonc'));
+cpSync(join(ROOT, 'assets', 'logo-glm.png'), join(ASSETS, 'logo-glm.png'));
 cpSync(join(ROOT, 'assets', 'webm'), join(ASSETS, 'webm'), { recursive: true });
 cpSync(join(ROOT, 'assets', 'ffmpeg'), join(ASSETS, 'ffmpeg'), { recursive: true });
 

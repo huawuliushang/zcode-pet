@@ -2,7 +2,9 @@
 //!
 //! 菜单项：显示/隐藏（文案随可见态更新）· 回到初始位置 · 换个动作 ▸（随机来一个 +
 //! 目录/用户动画）· 转个身 · 设置… · 重载配置 · 打开 ZCode（找不到则禁用）· 退出。
-//! 左键点托盘 = 切换显隐。
+//! 左键点托盘 = 打开设置页（2026-12-25 改）；`with_menu_on_left_click(false)`——tray-icon
+//! 默认左键也会弹菜单，结果一次点击既发 Click 又弹菜单；菜单只留给右键，显隐走菜单里的
+//! 「隐藏我/显示我」。右键 = 菜单。
 //!
 //! 事件模型（2026-12-25 改）：两条**阻塞泵线程**收 muda 全局 channel（菜单 + 托盘点击），
 //! 翻译成 [`TrayEvent`] 进本模块队列并 [`crate::platform::wake_ui`]；[`poll_events`]
@@ -86,6 +88,9 @@ impl Tray {
                 .with_tooltip("ZCode 桌宠")
                 .with_icon(icon)
                 .with_menu(Box::new(menu))
+                // 左键只做 Click→OpenSettings，不同时弹菜单（默认 true 会一次点击双事件）。
+                // 显隐在右键菜单的「隐藏我/显示我」里。
+                .with_menu_on_left_click(false)
                 .build()
                 .ok()?,
             toggle_item,
@@ -194,7 +199,8 @@ fn ensure_pumps() {
                     ..
                 } = ev
                 {
-                    queue().lock().unwrap().push(TrayEvent::ToggleVisible);
+                    // 左键托盘直接打开设置页（显隐留在右键菜单）
+                    queue().lock().unwrap().push(TrayEvent::OpenSettings);
                     crate::platform::wake_ui();
                 }
             }
@@ -253,7 +259,8 @@ pub fn load_tray_icon(root: &std::path::Path) -> Icon {
     decode_png_icon(&root.join("assets").join("logo-glm.png")).unwrap_or_else(placeholder_icon)
 }
 
-fn decode_png_icon(path: &std::path::Path) -> Option<Icon> {
+/// 解码 PNG 为 (宽, 高, RGBA8 直通道字节)：托盘 HICON 与设置页品牌头像共用一份解码。
+pub(crate) fn decode_png_rgba(path: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
     let file = std::fs::File::open(path).ok()?;
     let mut reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().ok()?;
     let mut buf = vec![0u8; reader.output_buffer_size()?];
@@ -269,7 +276,12 @@ fn decode_png_icon(path: &std::path::Path) -> Option<Icon> {
             .collect(),
         _ => return None,
     };
-    Icon::from_rgba(rgba, info.width, info.height).ok()
+    Some((info.width, info.height, rgba))
+}
+
+fn decode_png_icon(path: &std::path::Path) -> Option<Icon> {
+    let (width, height, rgba) = decode_png_rgba(path)?;
+    Icon::from_rgba(rgba, width, height).ok()
 }
 
 /// 占位圆点图标（32×32，蓝底白点；logo 缺失时的回落）。
@@ -301,4 +313,25 @@ fn placeholder_icon() -> Icon {
     Icon::from_rgba(rgba, size as u32, size as u32).unwrap_or_else(|_| {
         Icon::from_rgba(vec![255; 4], 1, 1).expect("1x1 合法")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 契约：仓库里的 `assets/logo-glm.png` 必须可解码为 256×256 RGBA 且能建 HICON
+    /// （托盘与设置页头像共用这份解码；打包脚本负责把它拷进插件）。
+    #[test]
+    fn logo_png_可解码并创建托盘图标() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("assets")
+            .join("logo-glm.png");
+        let (w, h, rgba) = decode_png_rgba(&path).expect("logo-glm.png 必须可解码");
+        assert_eq!((w, h), (256, 256));
+        assert_eq!(rgba.len(), 256 * 256 * 4);
+        assert!(Icon::from_rgba(rgba, w, h).is_ok(), "256×256 RGBA 必须能建 HICON");
+    }
 }

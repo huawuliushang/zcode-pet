@@ -9,8 +9,8 @@
 //! [`crate::app`] 里的 `process_settings_ops` 排水执行——单进程下不需要 IPC，但保留
 //! 「UI → 操作队列 → 主逻辑」这条单向流，避免在 deferred 回调里碰不可 Send 的 App 状态。
 //!
-//! 6 分区（与原设置页一一对应）：尺寸与位置 / 动画与形象 / 拖拽抛掷手感 / 空闲动作权重 /
-//! 状态文案（7 档草稿 + 句数徽标 + 空档预警）/ ZCode。校验统一走 `core::config`
+//! 7 分区（原 6 分区 + 字体）：尺寸与位置 / 动画与形象 / 拖拽抛掷手感 / 空闲动作权重 /
+//! 状态文案（7 档草稿 + 句数徽标 + 空档预警）/ ZCode / 字体（宠物与设置页分开选）。校验统一走 `core::config`
 //! （`build_user_config`），本文件只负责把表单值组装成与配置结构一致的 patch——非法值
 //! （NaN/null）原样送进去让主逻辑整体拒绝，绝不落半份配置。
 //!
@@ -25,9 +25,10 @@ use eframe::egui::{self, Align2, Color32, Context, FontId, Margin, RichText, Str
 use serde_json::{Map, Value, json};
 
 use zcode_pet_core::actions::{MENU_ACTIONS, functional_anim_label};
-use zcode_pet_core::config::PetConfig;
+use zcode_pet_core::config::{PetConfig, Position};
+use zcode_pet_core::displays::{nearest_index, rect_at_point, rect_bottom, rect_right};
 use zcode_pet_core::motion::Corner;
-use zcode_pet_core::types::{WORK_STATES, WorkState};
+use zcode_pet_core::types::{DesktopGeometry, WORK_STATES, WorkState};
 use zcode_pet_core::user_assets::{AnimRefs, AssetSource, AssetsInventory, referenced_anim_names};
 
 use crate::services::user_assets::UserAssets;
@@ -42,13 +43,51 @@ pub fn viewport_id() -> ViewportId {
     ViewportId::from_hash_of("settings")
 }
 
-/// 设置窗的窗口规格：约 700×540、最小 620×500、普通可聚焦窗。
-pub fn viewport_builder() -> ViewportBuilder {
-    ViewportBuilder::default()
+/// 设置窗内尺寸（DIP）与外框估算尺寸（含标题栏/边框，居中与夹回时用）。
+const SETTINGS_INNER_SIZE: [f32; 2] = [700.0, 540.0];
+const SETTINGS_OUTER_SIZE: (f64, f64) = (740.0, 600.0);
+
+/// 设置窗本次打开时的外框左上角（屏幕 DIP，egui points）：
+/// - 从未记录（None）→ 主屏工作区居中（不再每次都从左上角冒出来）；
+/// - 上次位置仍在某块工作区内 → 原样恢复；
+/// - 上次位置已不在任何工作区（拔显示器/换分辨率）→ 夹回最近工作区并尽量整窗可见。
+pub fn resolve_window_position(saved: Option<Position>, geo: &DesktopGeometry) -> Position {
+    let primary = geo.areas.get(geo.primary_index).or_else(|| geo.areas.first());
+    match saved {
+        Some(p) if rect_at_point(&geo.areas, p.x, p.y).is_some() => p,
+        Some(p) => match nearest_index(&geo.areas, p.x, p.y) {
+            Some(i) => {
+                let a = geo.areas[i];
+                let max_x = (rect_right(&a) - SETTINGS_OUTER_SIZE.0).max(a.x);
+                let max_y = (rect_bottom(&a) - SETTINGS_OUTER_SIZE.1).max(a.y);
+                Position {
+                    x: p.x.clamp(a.x, max_x),
+                    y: p.y.clamp(a.y, max_y),
+                }
+            }
+            None => p,
+        },
+        None => match primary {
+            Some(a) => Position {
+                x: a.x + ((a.width - SETTINGS_OUTER_SIZE.0) / 2.0).max(0.0),
+                y: a.y + ((a.height - SETTINGS_OUTER_SIZE.1) / 2.0).max(0.0),
+            },
+            None => Position { x: 40.0, y: 40.0 },
+        },
+    }
+}
+
+/// 设置窗的窗口规格：约 700×540、最小 620×500、普通可聚焦窗；`pos` 为外框左上角（DIP）。
+pub fn viewport_builder(pos: Option<Position>) -> ViewportBuilder {
+    let mut builder = ViewportBuilder::default()
         .with_title(SETTINGS_TITLE)
-        .with_inner_size([700.0, 540.0])
+        .with_inner_size(SETTINGS_INNER_SIZE)
         .with_min_inner_size([620.0, 500.0])
-        .with_active(true)
+        .with_active(true);
+    if let Some(p) = pos {
+        builder = builder.with_position(egui::pos2(p.x as f32, p.y as f32));
+    }
+    builder
 }
 
 // ---------- 调色板（与原 settings.html 的 CSS 变量同值） ----------
@@ -76,16 +115,18 @@ pub enum SettingsPane {
     Weights,
     Texts,
     ZCode,
+    Fonts,
 }
 
 impl SettingsPane {
-    pub const ALL: [SettingsPane; 6] = [
+    pub const ALL: [SettingsPane; 7] = [
         Self::Appearance,
         Self::Assets,
         Self::Physics,
         Self::Weights,
         Self::Texts,
         Self::ZCode,
+        Self::Fonts,
     ];
 
     #[allow(dead_code)] // 与 from_id 互逆；ZCODE_PET_SETTINGS_PANE 的取值即此 id（单测钉契约）
@@ -97,6 +138,7 @@ impl SettingsPane {
             Self::Weights => "weights",
             Self::Texts => "texts",
             Self::ZCode => "zcode",
+            Self::Fonts => "fonts",
         }
     }
 
@@ -108,6 +150,7 @@ impl SettingsPane {
             Self::Weights => "空闲动作权重",
             Self::Texts => "状态文案",
             Self::ZCode => "ZCode",
+            Self::Fonts => "字体",
         }
     }
 
@@ -118,7 +161,10 @@ impl SettingsPane {
             Self::Physics => "🎯",
             Self::Weights => "🎲",
             Self::Texts => "💬",
-            Self::ZCode => "🧩",
+            // 🧩（U+1F9E9，Emoji 11）不在 egui 自带 emoji 字体子集里，用 🔌 替代（字形有覆盖）
+            Self::ZCode => "🔌",
+            // 🔤（U+1F524）在 NotoEmoji 子集内有字形
+            Self::Fonts => "🔤",
         }
     }
 
@@ -130,6 +176,7 @@ impl SettingsPane {
             "weights" => Some(Self::Weights),
             "texts" => Some(Self::Texts),
             "zcode" => Some(Self::ZCode),
+            "fonts" => Some(Self::Fonts),
             _ => None,
         }
     }
@@ -184,6 +231,8 @@ pub enum SettingsOp {
     Preview {
         anim: String,
     },
+    /// 关闭设置窗时记录外框左上角（屏幕 DIP），由主循环写进 state.json。
+    SaveWindowPos(Position),
 }
 
 /// 开发自检截图状态（`ZCODE_PET_SETTINGS_SHOT` / `ZCODE_PET_SETTINGS_PANE`）。
@@ -242,6 +291,10 @@ pub struct SettingsDraft {
     /// 当前编辑的文案档（保存/恢复默认后的重新回填不跳档，与原实现一致）。
     pub active_state: usize,
     pub zcode_exe: String,
+    /// 宠物字体（fonts.pet：builtin / system-default / system:<显示名>）
+    pub font_pet: String,
+    /// 设置页字体（fonts.settings）
+    pub font_settings: String,
 }
 
 impl Default for SettingsDraft {
@@ -265,6 +318,8 @@ impl Default for SettingsDraft {
             work_texts: Default::default(),
             active_state: 0,
             zcode_exe: String::new(),
+            font_pet: crate::fonts::BUILTIN.into(),
+            font_settings: crate::fonts::BUILTIN.into(),
         }
     }
 }
@@ -285,13 +340,21 @@ pub struct SettingsWindow {
     pub shot: Option<SettingsShot>,
     /// 再次触发「打开设置」时置位：主循环下一帧给设置窗发 Focus（窗口已开则只聚焦，不重填）。
     pub focus_requested: bool,
+    /// 品牌头像素材（`assets/logo-glm.png`，与托盘图标同源）。
+    logo_path: PathBuf,
+    /// 头像纹理：首次绘制时懒加载并缓存；`None` 且 `logo_tried` 为真 → 回落 emoji。
+    logo_tex: Option<egui::TextureHandle>,
+    /// 只尝试读盘一次，避免素材缺失时每帧重试。
+    logo_tried: bool,
+    /// 系统已装字体列表（打开设置窗/点「刷新系统字体」时枚举一次，供字体下拉用）。
+    pub system_fonts: Vec<crate::fonts::SystemFont>,
     /// 程序化回填的帧里挡住 widget.changed() 误标 dirty（egui 的 TextEdit 在外部队缓冲
     /// 改写后的同一帧可能报 changed；回填只发生在一帧内，标志用完即清）。
     just_refilled: bool,
 }
 
 impl SettingsWindow {
-    pub fn new(shot: Option<SettingsShot>, user_file: PathBuf) -> Self {
+    pub fn new(shot: Option<SettingsShot>, user_file: PathBuf, logo_path: PathBuf) -> Self {
         Self {
             open: false,
             pane: SettingsPane::Appearance,
@@ -306,6 +369,10 @@ impl SettingsWindow {
             ops: Vec::new(),
             shot,
             focus_requested: false,
+            logo_path,
+            logo_tex: None,
+            logo_tried: false,
+            system_fonts: Vec::new(),
             just_refilled: false,
         }
     }
@@ -322,6 +389,7 @@ impl SettingsWindow {
         self.draft.active_state = 0;
         self.fill_from_config(cfg);
         self.refresh_inventory(inventory);
+        self.system_fonts = crate::fonts::list_system_fonts();
         if let Some(s) = &mut self.shot {
             s.opened_at = Some(Instant::now());
             s.requested = false;
@@ -350,6 +418,8 @@ impl SettingsWindow {
             d.work_texts[i] = texts_of(cfg, *w).join("\n");
         }
         d.zcode_exe = cfg.zcode_exe.clone();
+        d.font_pet = cfg.fonts.pet.clone();
+        d.font_settings = cfg.fonts.settings.clone();
         self.dirty = false;
         self.just_refilled = true;
         self.has_user_file = Path::new(&self.user_file).exists();
@@ -428,6 +498,10 @@ impl SettingsWindow {
             "zcodeExe".into(),
             Value::String(d.zcode_exe.trim().to_string()),
         );
+        let mut fonts = Map::new();
+        fonts.insert("pet".into(), Value::String(d.font_pet.clone()));
+        fonts.insert("settings".into(), Value::String(d.font_settings.clone()));
+        out.insert("fonts".into(), Value::Object(fonts));
         out
     }
 }
@@ -646,12 +720,40 @@ fn num_row(ui: &mut egui::Ui, label: &str, value: &mut String, width: f32, tail:
     changed
 }
 
+/// 左侧品牌头像纹理：首次绘制设置窗时从 `assets/logo-glm.png` 解码并缓存到 egui 纹理表。
+/// 素材缺失/解码失败返回 `None`（调用方回落 🐠）；`logo_tried` 确保只读盘一次。
+fn logo_texture(ctx: &Context, state: &mut SettingsWindow) -> Option<egui::TextureId> {
+    if state.logo_tex.is_none() && !state.logo_tried {
+        state.logo_tried = true;
+        if let Some((w, h, rgba)) = crate::tray::decode_png_rgba(&state.logo_path) {
+            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            state.logo_tex = Some(ctx.load_texture("settings-logo", img, egui::TextureOptions::LINEAR));
+        }
+    }
+    state.logo_tex.as_ref().map(|t| t.id())
+}
+
 /// 渲染整个设置窗（deferred viewport 回调里调用）。
 pub fn draw(ui: &mut egui::Ui, state: &mut SettingsWindow) {
     let ctx = ui.ctx().clone();
 
     // 用户关窗（X）：停掉本 viewport（下一帧主循环不再 show → egui 移除窗口）。
     if ui.input(|i| i.viewport().close_requested()) {
+        // 记录关闭时的外框左上角（屏幕 DIP，与 with_position 同口径）；最小化时
+        // outer_rect 不可信（Windows 会报 -32000 之类的坐标），跳过并保留上次记录。
+        let pos = ui.input(|i| {
+            let vp = i.viewport();
+            if vp.minimized.unwrap_or(false) {
+                return None;
+            }
+            vp.outer_rect.map(|r| Position {
+                x: r.min.x as f64,
+                y: r.min.y as f64,
+            })
+        });
+        if let Some(p) = pos {
+            state.ops.push(SettingsOp::SaveWindowPos(p));
+        }
         state.open = false;
         ctx.request_repaint_of(ViewportId::ROOT);
         return;
@@ -685,15 +787,26 @@ pub fn draw(ui: &mut egui::Ui, state: &mut SettingsWindow) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(40.0, 40.0), egui::Sense::hover());
+                // 白底圆角（与旧 settings.html `.avatar` 同值）；logo 带透明 alpha，白底透出来。
                 ui.painter()
                     .rect_filled(rect, 13.0, Color32::from_rgba_unmultiplied(255, 255, 255, 235));
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "🧹",
-                    FontId::proportional(20.0),
-                    COLOR_ACCENT_DEEP,
-                );
+                if let Some(tex) = logo_texture(&ctx, state) {
+                    // 原版是 `<img src="logo-glm.png">` + object-fit: cover；256×256 方形图
+                    // 铺满 40×40，圆角裁切对齐 CSS 的 border-radius: 13px + overflow: hidden。
+                    egui::Image::new((tex, rect.size()))
+                        .corner_radius(13.0)
+                        .paint_at(ui, rect);
+                } else {
+                    // 素材缺失/解码失败回落 emoji（🐠 在 egui 自带 NotoEmoji 子集内有字形；
+                    // 原版回落就是 🐠）。
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "🐠",
+                        FontId::proportional(20.0),
+                        COLOR_ACCENT_DEEP,
+                    );
+                }
                 ui.vertical(|ui| {
                     ui.add_space(1.0);
                     ui.label(RichText::new("ZCode 桌宠").size(17.0).color(Color32::WHITE));
@@ -768,6 +881,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut SettingsWindow) {
                     SettingsPane::Weights => draw_weights(ui, state, allow_dirty),
                     SettingsPane::Texts => draw_texts(ui, state, allow_dirty),
                     SettingsPane::ZCode => draw_zcode(ui, state, allow_dirty),
+                    SettingsPane::Fonts => draw_fonts(ui, state, allow_dirty),
                 });
         });
 
@@ -1217,7 +1331,7 @@ fn draw_texts(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: bool) 
 
 fn draw_zcode(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: bool) {
     section(ui, |ui| {
-        heading(ui, "🧩 ZCode");
+        heading(ui, "🔌 ZCode");
         ui.horizontal(|ui| {
             ui.label(RichText::new("主程序路径").size(13.0).strong());
             let r = ui.add(
@@ -1239,6 +1353,119 @@ fn draw_zcode(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: bool) 
             }
         );
         ui.label(RichText::new(meta).size(11.5).color(COLOR_DIM));
+    });
+}
+
+// ---- 分区 7：字体（宠物窗与设置页分开选） ----
+
+/// 一个字体槽位的下拉选择框；返回是否改动。
+fn font_combo(
+    ui: &mut egui::Ui,
+    id: &str,
+    choice: &mut String,
+    system_fonts: &[crate::fonts::SystemFont],
+) -> bool {
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id)
+        .width(300.0)
+        .selected_text(crate::fonts::choice_label(choice))
+        .height(420.0)
+        .show_ui(ui, |ui| {
+            changed |= ui
+                .selectable_value(
+                    choice,
+                    crate::fonts::BUILTIN.to_string(),
+                    "内置上首软糖体",
+                )
+                .changed();
+            changed |= ui
+                .selectable_value(
+                    choice,
+                    crate::fonts::SYSTEM_DEFAULT.to_string(),
+                    "系统默认（Windows 界面字体）",
+                )
+                .changed();
+            for f in system_fonts {
+                let value = format!("{}{}", crate::fonts::SYSTEM_PREFIX, f.name);
+                changed |= ui.selectable_value(choice, value, &f.name).changed();
+            }
+        });
+    changed
+}
+
+fn draw_fonts(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: bool) {
+    section(ui, |ui| {
+        heading(ui, "🔤 字体");
+        hint(
+            ui,
+            "宠物字体：气泡、速度角标、右键菜单；设置页字体：本设置界面。两者互不影响，保存后立即生效。",
+        );
+        ui.add_space(6.0);
+
+        let changed_pet = {
+            let (draft, list) = (&mut state.draft, &state.system_fonts);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("宠物字体").size(13.0).strong());
+                font_combo(ui, "font-pet", &mut draft.font_pet, list)
+            })
+            .inner
+        };
+        note_changed(state, allow_dirty, changed_pet);
+        if let Some(name) = crate::fonts::missing_font_name(&state.draft.font_pet, &state.system_fonts) {
+            ui.label(
+                RichText::new(format!("未找到「{name}」，保存后将自动回落内置上首软糖体"))
+                    .size(11.5)
+                    .color(COLOR_ERR),
+            );
+        }
+
+        ui.add_space(4.0);
+        let changed_settings = {
+            let (draft, list) = (&mut state.draft, &state.system_fonts);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("设置页字体").size(13.0).strong());
+                font_combo(ui, "font-settings", &mut draft.font_settings, list)
+            })
+            .inner
+        };
+        note_changed(state, allow_dirty, changed_settings);
+        if let Some(name) =
+            crate::fonts::missing_font_name(&state.draft.font_settings, &state.system_fonts)
+        {
+            ui.label(
+                RichText::new(format!("未找到「{name}」，保存后将自动回落内置上首软糖体"))
+                    .size(11.5)
+                    .color(COLOR_ERR),
+            );
+        }
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("刷新系统字体").clicked() {
+                state.system_fonts = crate::fonts::list_system_fonts();
+            }
+            ui.label(
+                RichText::new(format!("已装字体 {} 个", state.system_fonts.len()))
+                    .size(11.5)
+                    .color(COLOR_DIM),
+            );
+        });
+        ui.add_space(4.0);
+        hint(
+            ui,
+            "系统字体文件走内存映射加载，不占额外私有内存；找不到字体或缺字时自动回落内置软糖体。",
+        );
+    });
+    ui.add_space(10.0);
+    section(ui, |ui| {
+        heading(ui, "预览");
+        ui.label(RichText::new("宠物气泡示例：我在忙，马上好 ⚡").size(16.0));
+        ui.label(RichText::new("设置页示例：ZCode 桌宠 · 字体设置 ABC abc 0123").size(13.5));
+        ui.add_space(4.0);
+        hint(
+            ui,
+            "预览使用当前已生效字体；改完点底部「保存」立即切换（设置页会立刻换成新字体）。",
+        );
     });
 }
 
@@ -1366,22 +1593,45 @@ mod tests {
     #[test]
     fn 默认配置回填再收集能通过白名单校验() {
         let cfg = load_default_cfg();
-        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"));
+        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"), PathBuf::from("C:/tmp/logo-glm.png"));
         w.fill_from_config(&cfg);
         let patch = w.collect_patch();
         let next = build_user_config(Some(&patch), None).expect("默认配置的 patch 必须合法");
-        assert_eq!(next.len(), 7, "表单管理字段：pet/tokenSpeed/performance/physics/animationWeights/workStatusTexts/zcodeExe");
+        assert_eq!(next.len(), 8, "表单管理字段：pet/tokenSpeed/performance/physics/animationWeights/workStatusTexts/zcodeExe/fonts");
         assert!(next.contains_key("pet"));
         assert!(next.contains_key("performance"));
         assert!(next.contains_key("workStatusTexts"));
+        assert!(next.contains_key("fonts"));
+        assert_eq!(next["fonts"]["pet"], "builtin");
+        assert_eq!(next["fonts"]["settings"], "builtin");
         assert!(!next.contains_key("animations"), "animations 由主逻辑从磁盘透传，不在 patch 里");
         assert!(!next.contains_key("assetPack"), "assetPack 由素材区独占管理");
     }
 
     #[test]
+    fn 字体配置双槽位回填收集_非法值整包拒绝() {
+        let cfg = load_default_cfg();
+        let mut w = SettingsWindow::new(
+            None,
+            PathBuf::from("C:/tmp/config.jsonc"),
+            PathBuf::from("C:/tmp/logo-glm.png"),
+        );
+        w.fill_from_config(&cfg);
+        w.draft.font_pet = "system-default".into();
+        w.draft.font_settings = "system:Microsoft YaHei & Microsoft YaHei UI".into();
+        let patch = w.collect_patch();
+        let next = build_user_config(Some(&patch), None).expect("合法字体选择应通过");
+        assert_eq!(next["fonts"]["pet"], "system-default");
+        assert_eq!(next["fonts"]["settings"], "system:Microsoft YaHei & Microsoft YaHei UI");
+        // 非法取值整个保存被拒（不落半份配置）
+        w.draft.font_pet = "nope".into();
+        assert!(build_user_config(Some(&w.collect_patch()), None).is_none());
+    }
+
+    #[test]
     fn 空文案段落被拒_剔除空行后计句数() {
         let cfg = load_default_cfg();
-        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"));
+        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"), PathBuf::from("C:/tmp/logo-glm.png"));
         w.fill_from_config(&cfg);
         w.draft.work_texts[0] = "  \n \n".into();
         let patch = w.collect_patch();
@@ -1411,7 +1661,7 @@ mod tests {
     fn 空闲帧率_回填默认24_整数十进制_超范围被拒() {
         let cfg = load_default_cfg();
         assert_eq!(cfg.performance.idle_fps, 24);
-        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"));
+        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"), PathBuf::from("C:/tmp/logo-glm.png"));
         w.fill_from_config(&cfg);
         // 默认回填 → patch 合法且带 performance 段
         let patch = w.collect_patch();
@@ -1432,7 +1682,7 @@ mod tests {
     #[test]
     fn 非法数值保存被整包拒绝() {
         let cfg = load_default_cfg();
-        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"));
+        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"), PathBuf::from("C:/tmp/logo-glm.png"));
         w.fill_from_config(&cfg);
 
         w.draft.scale = "999".into(); // 超出 25..400
@@ -1460,7 +1710,7 @@ mod tests {
     #[test]
     fn 回填保留停留档位与分区() {
         let cfg = load_default_cfg();
-        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"));
+        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"), PathBuf::from("C:/tmp/logo-glm.png"));
         w.fill_from_config(&cfg);
         w.draft.active_state = 3;
         w.pane = SettingsPane::Texts;
@@ -1480,5 +1730,30 @@ mod tests {
             // corner_label 的 id 集合与 config 校验的合法值同源
             assert!(["top-left", "top-right", "bottom-left", "bottom-right"].contains(&id));
         }
+    }
+
+    #[test]
+    fn 设置窗位置_首次居中_屏内原样_离屏夹回() {
+        use zcode_pet_core::types::Rect;
+        let area = Rect::new(0.0, 0.0, 1920.0, 1040.0);
+        let geo = DesktopGeometry {
+            hull: area,
+            areas: vec![area],
+            panels: vec![Rect::new(0.0, 0.0, 1920.0, 1080.0)],
+            work_areas: vec![area],
+            primary_index: 0,
+            top_inset_ratio: 0.0,
+        };
+        // 首次打开：主屏工作区居中
+        assert_eq!(
+            resolve_window_position(None, &geo),
+            Position { x: (1920.0 - 740.0) / 2.0, y: (1040.0 - 600.0) / 2.0 }
+        );
+        // 上次关闭位置仍在屏内：原样恢复
+        let saved = Position { x: 500.0, y: 220.0 };
+        assert_eq!(resolve_window_position(Some(saved), &geo), saved);
+        // 拔掉副屏后记录点落在屏幕外：夹回最近工作区且整窗可见
+        let off = resolve_window_position(Some(Position { x: 9999.0, y: 9999.0 }), &geo);
+        assert_eq!(off, Position { x: 1920.0 - 740.0, y: 1040.0 - 600.0 });
     }
 }

@@ -1,6 +1,6 @@
 {
   "name": "zcode-pet",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "ZCode 桌面宠物 —— GLM 女仆盯着 ZCode 干活：你在敲字她在想，工具要批准她举手，一轮结束她撒欢。",
   "private": true,
   "scripts": {
