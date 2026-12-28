@@ -10,8 +10,5 @@ rust/target/
 # 截图自检产物
 shot*.png
 
-# 依赖
-node_modules/
-
 # 日志
 *.log

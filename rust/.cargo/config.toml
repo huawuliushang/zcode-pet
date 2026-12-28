@@ -1,0 +1,6 @@
+# `cargo xtask <子命令>`：开发编排入口（原 npm scripts 的 Rust 化替代，见 crates/xtask）。
+# alias 展开成 `cargo run -p xtask --`，"--" 之后的所有参数原样转给 xtask，
+# 所以 `cargo xtask build --features wgpu` 这类透传写法直接可用。
+# 必须在 rust/ 目录（或其子目录）下执行——alias 定义在这里，workspace 也在这里。
+[alias]
+xtask = "run -p xtask --"

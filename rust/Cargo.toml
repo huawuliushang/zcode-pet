@@ -4,7 +4,9 @@
 # 后续 crate（core / pet）按 Phase 3 / Phase 4 追加进 members。
 [workspace]
 resolver = "2"
-members = ["crates/hook", "crates/core", "crates/poc", "crates/pet"]
+# crates/xtask 是开发编排（原 scripts/*.mjs 的 Rust 移植，`cargo xtask <子命令>`），
+# 不随包发布，但要在 workspace 里一起吃 clippy/test 门禁。
+members = ["crates/hook", "crates/core", "crates/poc", "crates/pet", "crates/xtask"]
 
 [workspace.package]
 edition = "2024"

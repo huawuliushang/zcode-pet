@@ -264,8 +264,7 @@ rust/
     动态库 +15-25MB、素材零改动、解码最快（LGPL 动态链接 + 声明）。
   - **R2（次选）**：帧包格式（构建期解码为原始帧 + zstd + 索引）；原始 RGBA ≈3.4GB，
     zstd 后估 150-340MB，只在 R1 不可行时考虑。
-- 素材仍是同一批 素材上游 衍生，**非商用许可不变，依旧不入公开历史**（转公开前仍须
-  filter-repo 清素材，见 README 红线段）。
+- 素材仍是同一批上游衍生，**由作者自行维护授权口径**（2026-12-28 起不再有「清素材」前置约束）。
 
 ### 4.5 源码 → Rust 模块映射
 
@@ -335,7 +334,9 @@ rust/
   透明、`line-height:1.6`、圆角、阴影、底部倒三角、0.25s 淡入淡出、`pointer-events:none`、
   `white-space:normal`、`overflow-wrap:break-word`；kind：`is-waiting` 橙
   `rgba(255,243,224,.96)`、`is-error` 红、`is-done` 绿（由 `bubbleKind()` 映射）。
-- 角标：`--f=round(size*0.04)`；stage 内 `top: calc(100% - size*0.045)`（落在底部 margin）；
+- 角标：`--f=round(size*0.04)`；Rust 版文本框底边贴视频盒底边（落在 `FEET_Y`→画面底的
+  留白内；原 `top: calc(100% - size*0.045)` 口径在 Rust 里要按半行高算，不能把整行 `f`
+  当偏移，否则贴工作区底边站立时被任务栏切掉下半截），并夹进当前屏工作区防屏幕边裁切；
   sticky 档显示实时 `⚡ formatSpeed(tokPerSec)`，done 档显示
   `⚡ formatTokens(tokens) tok · formatSpeed(tokPerSec)`，其余隐藏；`turnKey` 换轮/作废旧
   final；`tokenSpeed.enabled=false` 隐藏；`phase` 与样本处理照 `renderer.ts:110-142`。
@@ -383,7 +384,10 @@ rust/
 4. **空闲动作权重**：wIdle/wTurn/wMove + 占比条（action=max(0,100-三者和)；非法输入回退
    62/10/8）+ 图例。
 5. **状态文案**：7 档列表（句数徽标）+ 当前档 textarea（草稿全量保存，空档预警，切档不丢）。
-6. **ZCode**：zcodeExe 输入（留空=自动探测）+ 配置文件路径/状态说明。
+6. **字体**：`fonts.pet` / `fonts.settings` 双槽位下拉（内置 / 系统默认 / 系统字体库）。
+- ~~**ZCode**：zcodeExe 输入（留空=自动探测）+ 配置文件路径/状态说明~~——2026-12-25 用户
+  要求隐藏（程序已瘦身，不再需要主程序路径 UI）；从 `SettingsPane::ALL` 移除，代码与
+  `ZCODE_PET_SETTINGS_PANE=zcode` 自检入口保留，`zcodeExe` 仍可手改 config.jsonc。
 
 - 校验统一在 `core::config`（渲染层不做校验）：`collectPatch` 全量组装；非法返回通用错误
   「有字段不合法（检查数值范围与完整段落），已取消保存」；`animations` 等非表单字段透传；
@@ -974,6 +978,49 @@ cache 0.3.2 并重启桌宠。
 | 工具链/网络（rustup、crates.io）                                            | 本机代理 127.0.0.1:10808；必要时 vendor crates                                                 | Phase 0 先只用 std，零外部依赖也能跑                                                                |
 | 行为回归                                                                    | 契约数字一个不改、测试向量钉住；Electron 留在 master 可回退                                    | Phase 5 parity 全过后才删旧代码                                                                     |
 | 许可                                                                        | 新代码 MIT；R1 用 FFmpeg 动态链接 + 声明；字体沿用现有资产；GLM 素材许可边界不变、不入公开历史 | 公开前仍须 filter-repo 清素材                                                                       |
+
+## 去 Node 化轮（2026-12-28，编排迁 cargo xtask）
+
+0.3.x 运行时是零依赖纯 Rust，但编排一直是 9 个 Node 脚本（`scripts/*.mjs`，1089 行）
++ package.json + prettier——结果「从源码构建」要先装 Node ≥ 22.12。本轮把编排整体
+搬进 workspace 内的 `rust/crates/xtask`（`cargo xtask <子命令>`，alias 在
+`rust/.cargo/config.toml`，必须在 `rust/` 目录下跑），开发环境收敛到只剩 Rust 工具链
+本身（本来就是构建的硬前提）。`scripts/`、`package.json`、`package-lock.json`、
+`node_modules`、prettier 全部删除；CI 去掉 setup-node / npm install / prettier 步骤，
+只剩 `cargo xtask verify`。运行时（pet/hook/core）零改动。
+
+命令映射：`build` ← build:rust、`start` ← start、`verify` ← verify、
+`check-assets` ← check:assets、`build-plugin` ← build:plugin、
+`install`/`uninstall` ← install:zcode/uninstall:zcode、`clean-cache` ← clean:cache、
+`port-glm` ← port:glm、`perf` ← perf-sample.mjs。
+
+迁移中钉住的口径（细节都在 xtask 各模块头注释）：
+
+1. **依赖纪律**：xtask 只引 serde_json（开 `preserve_order`——Map 默认 BTreeMap 是
+   字母序，JS JSON.stringify 是插入序，install 改写 config.json 必须保序否则整篇重排）
+   + zcode-pet-core（semver 比较复用 `core::plugin_cache`、JSONC 解析复用
+   `core::config::parse_jsonc_text`，与主程序同一份实现，不复制粘贴）。
+2. **install 的安全措施原样保留**：备份 `config.json.zcode-pet.bak` → 写 → 读回
+   parse → 失败回滚；只动 args/command 含 zcode-pet 的自条目；`hooks.enabled` 置
+   true；检测到市场已装拒绝（`--force` 才放行）。serde_json pretty 恰好也是 2 空格
+   缩进，与 JS 输出对齐。
+3. **clean-cache 的删除语义**：Rust std::fs 没有 Node rmSync 的中文路径静默假成功
+   bug（见性能优化轮存档），但保留「删后 exists 复核 + 3 次重试」防御；探活改为
+   std TcpStream GET /state（800ms 预算；不复用 hook 的 iphlpapi 快失败预检——
+   一次性探测等满超时可接受，回环死端口坑见 `hook/src/net.rs` 头注释）。
+4. **check-assets**：不再自带 JSONC 去注释器（原 JS 手写 40 行），直接用主程序同一份
+   解析器；actions.rs 的两条正则（`anim: "x"` / `"x" =>`）改为按字节手扫——首跑踩了
+   UTF-8 边界 panic（`text[i..]` 切进中文注释的字符中间），必须 `bytes[i..]` 按字节比。
+5. **perf**：编排搬进 Rust，但采样本身仍是一段固定 PowerShell（Get-Process 双快照
+   差分，中文 Windows 计数器名本地化的坑见模块头注释），经 -EncodedCommand
+   （UTF-16LE base64，手写 20 行编码器）注入。
+6. **prettier 随 Node 移除**：其服务对象（scripts/*.mjs + package.json）已不存在，
+   Markdown 长文档格式转手写自律，CI 不再有格式门禁。
+
+验证：`cargo xtask verify` 全绿（素材 24/24 + workspace 216 测试 + clippy -D warnings，
+`preserve_order` 对 core 既有测试无影响）；build-plugin 产物 32.2MB、目录结构与旧
+脚本一致；install --dry-run 输出键序保持；clean-cache --dry-run 正常；perf 实采
+桌宠数据成功。
 
 ## 8. 参考资料
 

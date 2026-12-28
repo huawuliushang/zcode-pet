@@ -1,0 +1,16 @@
+[package]
+name = "xtask"
+description = "zcode-pet 开发/打包编排（原 scripts/*.mjs 的 Rust 移植）：cargo xtask <build|start|verify|check-assets|build-plugin|install|uninstall|clean-cache|port-glm|perf>"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# 依赖纪律：编排工具只允许这两项。
+#   - zcode-pet-core：semver 比较与 JSONC 解析直接复用 core 里移植好的实现
+#     （clean-cache 与 core::plugin_cache 必须同口径，复制一份迟早漂移）；
+#   - serde_json 开 preserve_order：Map 默认是 BTreeMap（字母序），而 JS
+#     JSON.stringify 是插入序——install 改写 config.json 时保持原键序，
+#     否则用户的配置文件会被整篇重排，diff 全是噪音。
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+zcode-pet-core = { path = "../core" }

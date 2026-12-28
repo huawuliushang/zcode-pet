@@ -1,31 +1,56 @@
-# CI：素材校验 + Rust 单测 + clippy + 脚本格式检查。
+# CI：素材校验 + Rust 单测 + clippy + 插件编译产物。
 #
 # 为什么跑在 windows-latest：zcode-pet 0.3.x 是纯 Rust 的 Windows 桌宠（Win32 透明窗 /
-# 托盘 / 注册表字体 / MSVC 静态库 vpx.lib / 随包 Windows PE ffmpeg.exe）。Linux 上仅
-# tray-icon 的 GTK 依赖就会在 glib-sys 的 pkg-config 处编不过，补系统包也测不到交付平台。
+# 托盘 / MSVC 静态库 vpx.lib / 随包 Windows PE ffmpeg.exe）。Linux 上仅 tray-icon 的 GTK
+# 依赖就会在 glib-sys 的 pkg-config 处编不过，补系统包也测不到交付平台。
 #
 # 素材说明：webm 动画随私库入库（自用特例），CI 里 check-assets 走严格校验；
-# 若将来转公开清掉素材，check-assets 会自动降级为提示（见 scripts/check-assets.mjs），
-# verify 在两种形态下都不红。文档（README / RUST-REWRITE 等手写长文）不纳入 prettier
-# 门禁，只查 scripts 与 package.json。
+# 若将来转公开清掉素材，check-assets 会自动降级为提示，verify 两种形态都不红。
+#
+# 产物：push（main 或 tag）时跑 build-plugin 并上传 artifact，run 页面直接下载，
+# 本机不需要装 Rust 也能拿到编译好的插件；打 v* tag 额外发 GitHub Release（附 zip）。
+# PR 只跑验证，不产构建物。
+# 2026-12 起 Node 编排（原 npm scripts + prettier 门禁）整体迁进 rust/crates/xtask，
+# CI 只剩 Rust 工具链一条依赖。
 name: CI
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
 jobs:
   verify:
     runs-on: windows-latest
+    permissions:
+      contents: write # 只有 tag 步骤发 Release 用到；其余步骤对仓库只读
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: actions/setup-node@v5
+      - uses: Swatinem/rust-cache@v2
         with:
-          node-version: 22
-      - run: npm install
-      - run: npm run verify
-      - run: npx prettier --check scripts package.json
+          workspaces: rust
+      - run: cargo xtask verify
+        working-directory: rust
+      - name: 组装插件
+        if: github.event_name == 'push'
+        run: cargo xtask build-plugin ../out
+        working-directory: rust
+      - name: 上传插件产物
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zcode-pet-plugin
+          path: out/zcode-pet/
+          retention-days: 14
+      - name: 打 v* tag 时发 Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          Compress-Archive -Path out/zcode-pet -DestinationPath "zcode-pet-$($env:GITHUB_REF_NAME).zip"
+          gh release create "$env:GITHUB_REF_NAME" "zcode-pet-$($env:GITHUB_REF_NAME).zip" --generate-notes --title "$env:GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
