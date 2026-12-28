@@ -1343,14 +1343,17 @@ impl PetApp {
         // ---- 速度角标 ----
         if let Some(badge) = self.stage.speed_badge.clone() {
             let f = (self.stage.size * 0.04).round() as f32;
-            let y = margin + height - (self.stage.size * 0.045) as f32 + f;
-            painter.text(
-                egui::pos2(margin + size / 2.0, y),
-                egui::Align2::CENTER_CENTER,
-                badge,
-                crate::fonts::pet_font_id(f.max(10.0)),
-                Color32::from_rgb(255, 200, 60),
-            );
+            let color = Color32::from_rgb(255, 200, 60);
+            let galley = painter.layout_no_wrap(badge, crate::fonts::pet_font_id(f.max(10.0)), color);
+            let work_area = self.stage.geo.areas.get(self.stage.current_screen()).map(|a| {
+                let (wx, wy) = self.stage.window_pos();
+                ERect::from_min_max(
+                    egui::pos2((a.x - wx) as f32, (a.y - wy) as f32),
+                    egui::pos2((a.x + a.width - wx) as f32, (a.y + a.height - wy) as f32),
+                )
+            });
+            let rect = speed_badge_rect(margin, size, height, galley.size(), work_area);
+            painter.galley(rect.min, galley, color);
         }
 
         // ---- 右键菜单浮层 ----
@@ -1395,14 +1398,23 @@ impl PetApp {
     fn draw_menu(&mut self, ui: &mut egui::Ui, now: Instant) {
         let Some(menu) = self.stage.menu.clone() else { return };
         let (vx, vy, vw, vh) = self.stage.menu_viewport();
+        let (inset, max_w, max_h) = menu_limits(vw as f32, vh as f32);
+        let vp = ERect::from_min_size(
+            egui::pos2(vx as f32, vy as f32),
+            egui::vec2(vw as f32, vh as f32),
+        );
         let page = menu.page;
         let mut action: Option<usize> = None;
         let mut action_anim: Option<(String, String)> = None;
         let mut back = false;
         let mut random = false;
 
+        // 贴光标弹出，但整块菜单夹进「窗口 ∩ 当前屏工作区」的内缩视口：
+        // 宠物贴屏幕底边站立时窗口本身伸到任务栏后面，不夹取的话菜单下半截（隐藏我）
+        // 会掉出屏外/被任务栏盖住；菜单高于视口时在内部滚动（见 menu_limits 的高度上限）。
         let area = egui::Area::new(egui::Id::unique("pet-menu"))
             .fixed_pos(egui::pos2(menu.anchor.0 as f32, menu.anchor.1 as f32))
+            .constrain_to(vp.shrink(inset))
             .order(egui::Order::Foreground);
 
         let resp = area.show(ui.ctx(), |ui2| {
@@ -1411,52 +1423,54 @@ impl PetApp {
             egui::Frame::popup(ui2.style())
                 .fill(Color32::from_rgb(250, 250, 250))
                 .show(ui2, |ui3| {
-                    ui3.set_max_width(220.0);
-                    ui3.set_max_height((vh as f32 - 8.0).max(120.0));
-                    match page {
-                        MenuPage::Main => {
-                            for (i, label) in ["打个招呼", "换个动作", "摸摸头", "转个身"].iter().enumerate() {
-                                if ui3.button(*label).clicked() {
-                                    action = Some(i);
-                                }
-                            }
-                            if ui3.button("回到初始位置").clicked() {
-                                action = Some(4);
-                            }
-                            if ui3.button("设置").clicked() {
-                                action = Some(5);
-                            }
-                            if ui3.button("隐藏我").clicked() {
-                                action = Some(6);
-                            }
-                        }
-                        MenuPage::Actions => {
-                            if ui3.button("随机来一个").clicked() {
-                                random = true;
-                            }
-                            ui3.separator();
-                            egui::Grid::new("pet-menu-grid").num_columns(2).show(ui3, |ui4| {
-                                let mut col = 0;
-                                for a in &self.stage.menu_actions {
-                                    if ui4.button(a.label.clone()).clicked() {
-                                        action_anim = Some((a.anim.clone(), a.label.clone()));
+                    ui3.set_max_width(max_w);
+                    egui::ScrollArea::vertical()
+                        .max_height(max_h)
+                        .auto_shrink([true, true])
+                        .show(ui3, |ui3| {
+                            match page {
+                                MenuPage::Main => {
+                                    for (i, label) in ["打个招呼", "换个动作", "摸摸头", "转个身"].iter().enumerate() {
+                                        if ui3.button(*label).clicked() {
+                                            action = Some(i);
+                                        }
                                     }
-                                    col += 1;
-                                    if col % 2 == 0 {
-                                        ui4.end_row();
+                                    if ui3.button("回到初始位置").clicked() {
+                                        action = Some(4);
+                                    }
+                                    if ui3.button("设置").clicked() {
+                                        action = Some(5);
+                                    }
+                                    if ui3.button("隐藏我").clicked() {
+                                        action = Some(6);
                                     }
                                 }
-                            });
-                            ui3.separator();
-                            if ui3.button("返回").clicked() {
-                                back = true;
+                                MenuPage::Actions => {
+                                    if ui3.button("随机来一个").clicked() {
+                                        random = true;
+                                    }
+                                    ui3.separator();
+                                    egui::Grid::new("pet-menu-grid").num_columns(2).show(ui3, |ui4| {
+                                        let mut col = 0;
+                                        for a in &self.stage.menu_actions {
+                                            if ui4.button(a.label.clone()).clicked() {
+                                                action_anim = Some((a.anim.clone(), a.label.clone()));
+                                            }
+                                            col += 1;
+                                            if col % 2 == 0 {
+                                                ui4.end_row();
+                                            }
+                                        }
+                                    });
+                                    ui3.separator();
+                                    if ui3.button("返回").clicked() {
+                                        back = true;
+                                    }
+                                }
                             }
-                        }
-                    }
+                        });
                 });
         });
-        // 夹取到视口（简单修正：egui 浮层在窗口内即可，窗口本身被 WM_NCHITTEST 限制在屏内）
-        let _ = (vx, vy, vw);
 
         // 菜单外点击关闭
         if let Some(m) = &self.stage.menu
@@ -1702,9 +1716,46 @@ fn is_suspended(window_visible: bool, sys_suspended: bool, settings_open: bool) 
     (sys_suspended || !window_visible) && !settings_open
 }
 
+/// 速度角标矩形（窗口局部 DIP）：水平居中于视频盒，文本框底边贴视频盒底边——
+/// 整段落在视频盒底部留白（`FEET_Y=330` 到画面底 360 那段）里。宠物贴工作区底边
+/// 站立时视频盒底边 = 任务栏顶，角标只有留在视频盒内才不会被任务栏切掉下半截
+/// （旧公式把 `+f` 当半行高、实际半行高是 `f/2`，角标整体下沉半行；而像素底边又
+/// 越出视频盒，grounded 时正好压在任务栏下面）。最后再把矩形夹进当前屏工作区，
+/// 防宠物被拖/甩到屏幕左右边缘时角标被屏幕边裁掉。
+fn speed_badge_rect(margin: f32, size: f32, height: f32, text: Vec2, work_area: Option<ERect>) -> ERect {
+    let centered = ERect::from_min_size(
+        egui::pos2(margin + size / 2.0 - text.x / 2.0, margin + height - text.y),
+        text,
+    );
+    let Some(area) = work_area else {
+        return centered;
+    };
+    let max_x = (area.max.x - text.x).max(area.min.x);
+    let max_y = (area.max.y - text.y).max(area.min.y);
+    ERect::from_min_size(
+        egui::pos2(centered.min.x.clamp(area.min.x, max_x), centered.min.y.clamp(area.min.y, max_y)),
+        text,
+    )
+}
+
+/// 右键菜单的视口尺寸口径（窗口局部 DIP）：`(inset, max_w, max_h)`。
+/// 贴光标弹出时四边留 `inset=4px`（RUST-REWRITE「菜单」节）；高度上限 `max(120, vh-8)`
+/// 内部滚动，宽度上限 `min(220, max(120, vw-8))`——宠物贴屏幕底/边时窗口本身伸到
+/// 任务栏/屏外，菜单必须按「窗口 ∩ 当前屏工作区」夹取，否则下半截掉出屏外。
+fn menu_limits(vw: f32, vh: f32) -> (f32, f32, f32) {
+    let inset = if vw > 8.0 && vh > 8.0 { 4.0 } else { 0.0 };
+    let max_w = (vw - 2.0 * inset).clamp(120.0, 220.0);
+    let max_h = (vh - 2.0 * inset).max(120.0);
+    (inset, max_w, max_h)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{downscale_rgba, idle_eligible_state, idle_frame_interval, is_suspended, window_icon};
+    use super::{
+        downscale_rgba, idle_eligible_state, idle_frame_interval, is_suspended, menu_limits, speed_badge_rect,
+        window_icon,
+    };
+    use egui::Rect as ERect;
     use std::time::Duration;
 
     #[test]
@@ -1748,6 +1799,74 @@ mod tests {
         assert_eq!(idle_frame_interval(60, 33), Duration::from_millis(33), "超素材帧率不快于 30fps");
         assert_eq!(idle_frame_interval(10, 33), Duration::from_millis(100), "下限 10fps → 100ms");
         assert_eq!(idle_frame_interval(0, 33), Duration::from_secs(1), "非法 0 被 max(1) 兜住");
+    }
+
+    #[test]
+    fn 速度角标_贴底站立时完整落在视频盒与工作区内() {
+        // 真机配置：scale=70% → size=323.4 DIP；工作区底边 = 视频盒底边（宠物 grounded）。
+        // 文本尺寸取实测（"⚡ 1.1k tok · 285 tok/s"，f=13 → 177.3×13）。
+        let size = 462.0f32 * 0.7;
+        let margin = size * 0.5;
+        let height = size * 9.0 / 16.0;
+        let text = egui::vec2(177.3, 13.0);
+        let area = ERect::from_min_max(
+            egui::pos2(-margin, -margin),
+            egui::pos2(size + margin, height + margin),
+        );
+        let rect = speed_badge_rect(margin, size, height, text, Some(area));
+        // 旧口径下 rect.max.y 会超过工作区底边半行 → 被任务栏切掉下半截；现在必须整段在区内
+        assert!(rect.max.y <= area.max.y + 1e-3, "越出工作区底边：{rect:?}");
+        assert!(rect.max.y <= margin + height + 1e-3, "越出视频盒底边：{rect:?}");
+        // 不压脚底（330/360 那条线）
+        let feet_y = margin + height * 330.0 / 360.0;
+        assert!(rect.min.y > feet_y - 1e-3, "压到脚底：rect={rect:?} feet={feet_y}");
+        // 水平仍居中于视频盒
+        assert!((rect.center().x - (margin + size / 2.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn 速度角标_越界时夹回工作区() {
+        // 简化几何：size=200 → height=112.5、margin=100、视频盒底 = 212.5；文本 150×20
+        let (margin, size, height) = (100.0f32, 200.0f32, 200.0f32 * 9.0 / 16.0);
+        let text = egui::vec2(150.0, 20.0);
+        let centered = speed_badge_rect(margin, size, height, text, None);
+        assert_eq!(centered.min.x, 125.0);
+        assert_eq!(centered.max.y, margin + height);
+
+        // 左缘越界 → 夹到工作区左缘
+        let area = ERect::from_min_max(egui::pos2(140.0, 0.0), egui::pos2(600.0, 400.0));
+        let r = speed_badge_rect(margin, size, height, text, Some(area));
+        assert_eq!(r.min.x, 140.0);
+        assert_eq!(r.max.y, margin + height, "仅水平越界时纵向不动");
+        // 右缘越界 → 夹到工作区右缘
+        let area = ERect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(250.0, 400.0));
+        let r = speed_badge_rect(margin, size, height, text, Some(area));
+        assert_eq!(r.max.x, 250.0);
+        // 工作区底边比视频盒底边高（分辨率/工作区变化后的旧位置）→ 夹到工作区底边
+        let area = ERect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(600.0, 180.0));
+        let r = speed_badge_rect(margin, size, height, text, Some(area));
+        assert_eq!(r.max.y, 180.0);
+        assert_eq!(r.min.x, 125.0, "仅纵向越界时水平不动");
+    }
+
+    #[test]
+    fn 右键菜单_按视口夹取并限高滚动() {
+        // 常规视口（宠物站在工作区中间时整窗可见）：四边 4px 内缩、高度 vh-8
+        let (inset, max_w, max_h) = menu_limits(646.8, 505.3);
+        assert_eq!((inset, max_w), (4.0, 220.0));
+        assert!((max_h - (505.3 - 8.0)).abs() < 1e-3, "max_h={max_h}");
+        // 宠物贴工作区底边（真机 70% 缩放假定 vh=343.7）：高度上限必须收在视口内，
+        // 菜单 7 项约 210 DIP 仍能完整放下；若旧实现不夹取则底部掉出屏/被任务栏盖住
+        let (inset, max_w, max_h) = menu_limits(646.8, 343.7);
+        assert_eq!((inset, max_w), (4.0, 220.0));
+        assert!(max_h <= 343.7 - 8.0 + 1e-3, "max_h={max_h} 必须 ≤ vh-8");
+        // 视口很矮（小尺寸宠物）：限高下限 120，菜单内部滚动而不是被屏幕裁掉
+        assert_eq!(menu_limits(200.0, 100.0).2, 120.0);
+        // 视口很窄：宽度随视口收窄但不低于 120
+        assert_eq!(menu_limits(130.0, 500.0).1, 122.0);
+        assert_eq!(menu_limits(40.0, 500.0).1, 120.0);
+        // 退化视口（<8px）：不内缩，避免 shrink 出负尺寸
+        assert_eq!(menu_limits(4.0, 4.0), (0.0, 120.0, 120.0));
     }
 
     #[test]

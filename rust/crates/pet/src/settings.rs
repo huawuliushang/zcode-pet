@@ -9,8 +9,9 @@
 //! [`crate::app`] 里的 `process_settings_ops` 排水执行——单进程下不需要 IPC，但保留
 //! 「UI → 操作队列 → 主逻辑」这条单向流，避免在 deferred 回调里碰不可 Send 的 App 状态。
 //!
-//! 7 分区（原 6 分区 + 字体）：尺寸与位置 / 动画与形象 / 拖拽抛掷手感 / 空闲动作权重 /
-//! 状态文案（7 档草稿 + 句数徽标 + 空档预警）/ ZCode / 字体（宠物与设置页分开选）。校验统一走 `core::config`
+//! 6 分区（原 6 分区 + 字体；原「ZCode」分区已按用户要求隐藏，仅 `ZCODE_PET_SETTINGS_PANE=zcode`
+//! 自检可达）：尺寸与位置 / 动画与形象 / 拖拽抛掷手感 / 空闲动作权重 /
+//! 状态文案（7 档草稿 + 句数徽标 + 空档预警）/ 字体（宠物与设置页分开选）。校验统一走 `core::config`
 //! （`build_user_config`），本文件只负责把表单值组装成与配置结构一致的 patch——非法值
 //! （NaN/null）原样送进去让主逻辑整体拒绝，绝不落半份配置。
 //!
@@ -106,7 +107,7 @@ const COLOR_NAV_BG: Color32 = Color32::from_rgb(0x8e, 0x7b, 0xf5);
 
 // ---------- 分区 ----------
 
-/// 左侧导航的 6 个分区。`id()` 即 `ZCODE_PET_SETTINGS_PANE` 的取值（原 HTML 的 data-pane）。
+/// 设置页分区。`id()` 即 `ZCODE_PET_SETTINGS_PANE` 的取值（原 HTML 的 data-pane）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsPane {
     Appearance,
@@ -114,18 +115,20 @@ pub enum SettingsPane {
     Physics,
     Weights,
     Texts,
+    /// 已隐藏（不进 `ALL` / 左侧导航）：原「主程序路径」配置页，程序瘦身后不再需要 UI 入口。
+    /// 保留枚举与绘制代码，仅 `ZCODE_PET_SETTINGS_PANE=zcode` 截图自检可达；`zcodeExe` 仍可手改 config.jsonc。
     ZCode,
     Fonts,
 }
 
 impl SettingsPane {
-    pub const ALL: [SettingsPane; 7] = [
+    /// 左侧导航实际展示的分区（ZCode 已隐藏）。
+    pub const ALL: [SettingsPane; 6] = [
         Self::Appearance,
         Self::Assets,
         Self::Physics,
         Self::Weights,
         Self::Texts,
-        Self::ZCode,
         Self::Fonts,
     ];
 
@@ -705,6 +708,12 @@ fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(11.5).color(COLOR_DIM));
 }
 
+/// 分区内细分隔线（浅色 1px）：用来分开形象套件管理与动作清单两块。
+fn divider(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, COLOR_LINE);
+}
+
 /// 数值行：中文标签 + TextEdit + 可选单位/提示。返回是否有改动。
 fn num_row(ui: &mut egui::Ui, label: &str, value: &mut String, width: f32, tail: Option<&str>) -> bool {
     let mut changed = false;
@@ -1059,13 +1068,33 @@ fn draw_assets(ui: &mut egui::Ui, state: &mut SettingsWindow) {
             }
         });
         hint(ui, "套件 = 整套 webm，同名覆盖内置，导入即启用；切回「内置」即还原。本区操作立即生效，不经底部「保存」。");
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            hint(ui, "动作清单（内置 ∪ 用户素材，同名条目显示实际生效来源）");
-            if ui.button("导入动画…").clicked() {
-                state.ops.push(SettingsOp::ImportAnims);
-            }
-        });
+        ui.add_space(8.0);
+        divider(ui);
+        ui.add_space(6.0);
+        // 动作清单工具栏：左标题+说明（过长截断），右对齐导入按钮；避免按钮贴着说明尾巴跑
+        egui::containers::Sides::new()
+            .height(24.0)
+            .shrink_left()
+            .truncate()
+            .show(
+                ui,
+                |ui| {
+                    ui.label(RichText::new("动作清单").size(13.0).strong());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("内置 ∪ 用户素材，同名条目显示实际生效来源")
+                                .size(11.0)
+                                .color(COLOR_DIM),
+                        )
+                        .truncate(),
+                    );
+                },
+                |ui| {
+                    if ui.button("导入动画…").clicked() {
+                        state.ops.push(SettingsOp::ImportAnims);
+                    }
+                },
+            );
         ui.add_space(6.0);
         draw_asset_grid(ui, state);
     });
@@ -1077,26 +1106,28 @@ fn draw_asset_grid(ui: &mut egui::Ui, state: &mut SettingsWindow) {
     let mut pending: Option<SettingsOp> = None;
     let mut confirm: Option<Confirm> = None;
 
-    // 固定双列：每列宽度按可用宽度均分并夹死。不能用 `Grid`——它会按内容自然宽度撑开，
-    // 长中文名 + 按钮更容易把右列挤出窗口（实测 700px 窗口就溢出裁切）。
+    // 固定双列等宽：列宽按可用宽度均分并夹死，卡片自身撑满列宽（旧实现卡片按内容收缩，
+    // 两列之间留出大片空白、同排卡片高度也不齐）。用 Grid 让每排等高、列线对齐。
     let spacing = 10.0;
-    let col_w = ((ui.available_width() - spacing) / 2.0).floor().max(180.0);
-    for row in items.chunks(2) {
-        ui.horizontal_top(|ui| {
-            for item in row {
+    let col_w = ((ui.available_width() - spacing) / 2.0).floor().max(170.0);
+    egui::Grid::new("pet-asset-grid")
+        .num_columns(2)
+        .spacing(Vec2::new(spacing, spacing))
+        .show(ui, |ui| {
+            for (i, item) in items.iter().enumerate() {
                 ui.allocate_ui_with_layout(
                     Vec2::new(col_w, 0.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
+                    egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(col_w);
                         draw_asset_card(ui, item, &current_pack, &mut pending, &mut confirm);
                     },
                 );
-                ui.add_space(spacing);
+                if i % 2 == 1 || i + 1 == items.len() {
+                    ui.end_row();
+                }
             }
         });
-        ui.add_space(spacing);
-    }
 
     if let Some(op) = pending {
         state.ops.push(op);
@@ -1115,56 +1146,76 @@ fn draw_asset_card(
 ) {
     let shown = item.label.clone().unwrap_or_else(|| item.anim.clone());
     let card_w = ui.available_width().max(160.0);
+    let inner_w = card_w - 22.0; // 左右内边距 10×2 + 描边 2
     egui::Frame::NONE
         .fill(COLOR_CARD)
         .stroke(Stroke::new(1.0, COLOR_LINE))
         .corner_radius(10.0)
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
-            ui.set_max_width(card_w - 22.0);
-            ui.add(
-                egui::Label::new(RichText::new(&shown).size(12.5).strong()).truncate(),
-            );
-            if let Some(lbl) = &item.label
-                && lbl != &item.anim
-            {
-                ui.add(
-                    egui::Label::new(RichText::new(&item.anim).size(10.5).color(COLOR_DIM))
-                        .truncate(),
+            ui.set_width(inner_w);
+            // 第一行：中文名（超长截断） + 右侧预览按钮
+            egui::containers::Sides::new()
+                .height(22.0)
+                .shrink_left()
+                .truncate()
+                .show(
+                    ui,
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(&shown).size(12.5).strong()).truncate(),
+                        );
+                    },
+                    |ui| {
+                        if ui.small_button("▶ 预览").clicked() {
+                            *pending = Some(SettingsOp::Preview {
+                                anim: item.anim.clone(),
+                            });
+                        }
+                    },
                 );
-            }
-            ui.horizontal(|ui| {
-                let badge = format!(
-                    "{}{}",
-                    source_label(item.source),
-                    if item.r#override { "·替换" } else { "" }
+            // 第二行：动画 id + 来源徽标（左） / 删除（右，仅用户素材）
+            egui::containers::Sides::new()
+                .height(22.0)
+                .shrink_left()
+                .truncate()
+                .show(
+                    ui,
+                    |ui| {
+                        if let Some(lbl) = &item.label
+                            && lbl != &item.anim
+                        {
+                            ui.label(RichText::new(&item.anim).size(10.5).color(COLOR_DIM));
+                        }
+                        let badge = format!(
+                            "{}{}",
+                            source_label(item.source),
+                            if item.r#override { "·替换" } else { "" }
+                        );
+                        ui.label(RichText::new(badge).size(10.5).color(badge_color(item.source)));
+                    },
+                    |ui| {
+                        if item.source != AssetSource::Builtin {
+                            let del = egui::Button::new(
+                                RichText::new("删除").size(11.0).color(COLOR_ERR),
+                            )
+                            .small();
+                            if ui.add(del).clicked() {
+                                *confirm = Some(Confirm::DeleteAnim {
+                                    source: item.source,
+                                    anim: item.anim.clone(),
+                                    pack: if item.source == AssetSource::Pack {
+                                        Some(current_pack.to_string())
+                                    } else {
+                                        None
+                                    },
+                                    shown: shown.clone(),
+                                    override_builtin: item.r#override,
+                                });
+                            }
+                        }
+                    },
                 );
-                ui.label(RichText::new(badge).size(10.5).color(badge_color(item.source)));
-                if ui.small_button("▶ 预览").clicked() {
-                    *pending = Some(SettingsOp::Preview {
-                        anim: item.anim.clone(),
-                    });
-                }
-                if item.source != AssetSource::Builtin {
-                    let del = egui::Button::new(
-                        RichText::new("删除").size(11.0).color(COLOR_ERR),
-                    )
-                    .small();
-                    if ui.add(del).clicked() {
-                        *confirm = Some(Confirm::DeleteAnim {
-                            source: item.source,
-                            anim: item.anim.clone(),
-                            pack: if item.source == AssetSource::Pack {
-                                Some(current_pack.to_string())
-                            } else {
-                                None
-                            },
-                            shown: shown.clone(),
-                            override_builtin: item.r#override,
-                        });
-                    }
-                }
-            });
         });
 }
 
@@ -1721,6 +1772,13 @@ mod tests {
 
     #[test]
     fn 分区_id_与_shot_环境值互逆() {
+        assert_eq!(SettingsPane::ALL.len(), 6, "左侧导航 6 个分区（ZCode 页已隐藏）");
+        assert!(!SettingsPane::ALL.contains(&SettingsPane::ZCode), "ZCode 页不进导航");
+        assert_eq!(
+            SettingsPane::from_id("zcode"),
+            Some(SettingsPane::ZCode),
+            "隐藏页保留 ZCODE_PET_SETTINGS_PANE 自检入口"
+        );
         for p in SettingsPane::ALL {
             assert_eq!(SettingsPane::from_id(p.id()), Some(p));
         }
