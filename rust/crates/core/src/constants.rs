@@ -27,7 +27,7 @@ pub struct HitBox {
 }
 
 /// 拖拽判定阈值（px）。
-/// 已知瑕疵（RUST-REWRITE.md §3.5）：渲染端实际用的硬编码是 4px，这个 5 没被用到——
+/// 已知瑕疵：渲染端实际用的硬编码是 4px，这个 5 没被用到——
 /// Rust 侧保持 4px 行为，本常量只为对齐 TS 常量面而保留。
 pub const DRAG_THRESHOLD: f64 = 5.0;
 
@@ -51,7 +51,7 @@ mod tests {
 
     #[test]
     fn 锚点数字与_ts_侧一致() {
-        // RUST-REWRITE.md §4.5 钉住的契约数字，一个都不许动
+        // 钉住的契约数字，一个都不许动
         assert_eq!(CANVAS_H, 360.0);
         assert_eq!(FEET_Y, 330.0);
         assert_eq!(HIT_BOX, HitBox { x0: 200.0, y0: 50.0, x1: 440.0, y1: 335.0 });

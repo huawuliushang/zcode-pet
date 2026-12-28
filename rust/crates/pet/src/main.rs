@@ -1,4 +1,4 @@
-//! zcode-pet 主程序入口（RUST-REWRITE.md Phase 4 / 5）。
+//! zcode-pet 主程序入口。
 //!
 //! 两个入口形态（同一 exe，单文件分发）：
 //!   - `zcode-pet`（无参数）：GUI 桌宠主进程 —— 窗口/舞台/桥/托盘/设置；

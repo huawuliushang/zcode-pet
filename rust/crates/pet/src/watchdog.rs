@@ -1,4 +1,4 @@
-//! 生命周期看门狗：把桌宠绑到 ZCode 宿主上（RUST-REWRITE.md §4.6 生命周期）。
+//! 生命周期看门狗：把桌宠绑到 ZCode 宿主上。
 //!
 //! 规则（与 Electron 版 shared/lifecycle 口径一致）：
 //!   - `ZCODE_PET_BOUND_TO_ZCODE=1` 时才启用；手动启动（无该 env）保持独立常驻；

@@ -1,5 +1,4 @@
-//! 组装 zcode-pet 为**自包含**的 ZCode 插件目录（原 scripts/build-plugin.mjs，
-//! RUST-REWRITE.md Phase 5 瘦身版）。
+//! 组装 zcode-pet 为**自包含**的 ZCode 插件目录（原 scripts/build-plugin.mjs）。
 //!
 //! 为什么需要这一步：ZCode 插件市场安装时会把插件目录复制进自己的版本缓存目录，
 //! 插件必须自包含、不依赖源码目录里的 node_modules / lib。

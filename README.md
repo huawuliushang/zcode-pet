@@ -20,7 +20,7 @@ ZCode ──7 事件 hook──▶ zcode-pet-hook.exe（~4ms/次，stdout 恒空
 - **零运行时依赖**：中文与 emoji 字体编译期内嵌；动画解码是进程内静态 libvpx，随包
   `ffmpeg.exe`（3.61MB）仅作解析失败回落；不依赖系统 Node / Electron / 系统字体。
 - **性能**（4K@200%）：插件 ≈30MB、内存 ≈77MB、搬砖 ≈30% 单核、空闲自动降 24fps，
-  **托盘隐藏 / 锁屏 / 熄屏整体暂停 ≈0%**。数字口径与优化过程见 [RUST-REWRITE.md](RUST-REWRITE.md)。
+  **托盘隐藏 / 锁屏 / 熄屏整体暂停 ≈0%**。
 - **生命周期**：插件拉起的实例绑定 ZCode（退出后最多 6 秒跟随退出、重启自动改绑）；
   手动启动（含桌面快捷方式）是独立常驻。单实例，二启只会唤起已有窗口。
 - **启动方式**（设置页「启动方式」分区，立即生效）：`startup.withZcode` 控制是否随 ZCode
@@ -154,7 +154,7 @@ ZCODE_PET_SETTINGS_SHOT=./settings.png rust/target/release/zcode-pet.exe        
 环境变量：`ZCODE_PET_ROOT`（仓库根）、`ZCODE_PET_USER_DATA`（隔离用户目录，hook 读 `startup.withZcode` 与写启动器指针时也认）、`ZCODE_PET_FFMPEG`、
 `ZCODE_PET_DECODER=ffmpeg`（强制回落管道）、`ZCODE_PET_LOG=0`、`ZCODE_PET_DISABLE_AUTOSTART=1`、
 `ZCODE_PET_TRACE=1`、`ZCODE_PET_RENDERER=wgpu`（实验性，CPU 减半但内存 +270MB，
-需 `cargo xtask build --features wgpu`）。功能差距清单见 [ROADMAP.md](ROADMAP.md)。
+需 `cargo xtask build --features wgpu`）。
 
 push 后 CI（GitHub Actions，windows runner）自动跑 verify 并上传编译好的插件包——
 run 页面 Artifacts 直接下载（保留 14 天），本机不装 Rust 也能拿到成品；打 `v*` tag 额外发 Release（附 zip）。

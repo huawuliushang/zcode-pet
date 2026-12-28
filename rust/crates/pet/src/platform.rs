@@ -1,7 +1,7 @@
 //! Win32 平台层：窗口补丁（不抢焦点/工具窗/置顶/去边框/穿透切换/子类化）、光标命中、
 //! 显示器枚举（物理像素 → DIP）、单实例互斥体。全部收在这一处——内部坐标模型统一 DIP。
 //!
-//! 点击穿透（2026-12-24 真机回归踩坑，见 RUST-REWRITE.md §5 回归）：
+//! 点击穿透（2026-12-24 真机回归踩坑）：
 //!   - `WM_NCHITTEST` 返回 `HTTRANSPARENT` **只对同线程窗口生效**——ZCode 是另一个进程，
 //!     透明区点击还是被桌宠吞掉，不能作为主通道；
 //!   - 主通道改成 `WS_EX_LAYERED | WS_EX_TRANSPARENT`：Win32 在跨进程命中测试里直接跳过
@@ -28,7 +28,7 @@
 //!     修法：样式改纯 `WS_POPUP`（去掉 CAPTION/BORDER/SYSMENU/THICKFRAME）、DWM 关闭边框与圆角、
 //!     子类化里拦截 `WM_NCCALCSIZE` 让客户区 = 整窗（不调 winit 的 1px 偏移分支）。
 //!
-//! 坐标口径（踩坑记录见 RUST-REWRITE.md §3.4 坑 #3）：
+//! 坐标口径：
 //!   - 内部（stage / core / egui）全程 **DIP**；
 //!   - Win32 边界（GetCursorPos/GetWindowRect/EnumDisplayMonitors）是**物理像素**，
 //!     换算只在 `pixels_per_point` / 主屏 DPI 两个点上做；

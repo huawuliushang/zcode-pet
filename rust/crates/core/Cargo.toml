@@ -7,7 +7,7 @@ license.workspace = true
 
 # 唯一的依赖：serde_json。Phase 0 的「零依赖」纪律只约束 hook（它要保 3ms 启动），
 # core 是纯逻辑库，配置解析（JSONC → Value）与素材 IPC 载荷没有 JSON 解析做不了；
-# 不引 jsonc crate——去注释/校验/合并/白名单透传按原实现逐条移植（RUST-REWRITE.md §2）。
+# 不引 jsonc crate——去注释/校验/合并/白名单透传按原实现逐条移植。
 [dependencies]
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 serde_json = "1"

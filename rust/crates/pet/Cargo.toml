@@ -1,6 +1,6 @@
 [package]
 name = "zcode-pet"
-description = "ZCode 桌宠主程序：egui 透明置顶窗 + 事件桥 + 动画舞台 + 设置（RUST-REWRITE.md Phase 4）"
+description = "ZCode 桌宠主程序：egui 透明置顶窗 + 事件桥 + 动画舞台 + 设置"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

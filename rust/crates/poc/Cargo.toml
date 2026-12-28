@@ -1,6 +1,6 @@
 [package]
 name = "zcode-pet-poc"
-description = "Phase 1 门禁 POC：egui 透明置顶窗 + 动画 WebP 解帧 + 命中穿透 + 中文/IME + 第二 viewport（RUST-REWRITE.md §5 Phase 1）"
+description = "Phase 1 门禁 POC：egui 透明置顶窗 + 动画 WebP 解帧 + 命中穿透 + 中文/IME + 第二 viewport"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

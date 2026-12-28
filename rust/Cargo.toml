@@ -1,4 +1,4 @@
-# zcode-pet 的 Rust 工作区（RUST-REWRITE.md §4.2 的 crates/ 布局）。
+# zcode-pet 的 Rust 工作区。
 # Phase 0 只挂 hook 一个 crate：stdin JSON → POST 127.0.0.1:7411/event，
 # 纯 std 实现（风险表要求「零外部依赖也能跑」，crates.io 不稳时照样能构建）；
 # 后续 crate（core / pet）按 Phase 3 / Phase 4 追加进 members。

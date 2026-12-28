@@ -2,8 +2,8 @@
 //!
 //! 原计划 `PetCommandMap`（主进程 → 渲染端的 IPC 指令集）不移植：Electron 的
 //! main/renderer 是两个进程，那批 `pet:set-bounds` / `pet:input-busy` 消息是给
-//! IPC 用的；纯 Rust 单进程后这些变成函数调用，IPC 契约层整体消失
-//! （RUST-REWRITE.md §4.2）。[`TrayAction`] 保留——托盘仍是异步事件源。
+//! IPC 用的；纯 Rust 单进程后这些变成函数调用，IPC 契约层整体消失。
+//! [`TrayAction`] 保留——托盘仍是异步事件源。
 
 /// ZCode 的七个 hook 事件（与 ZCode 客户端的实现严格对齐，不要自造名字）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,7 +99,7 @@ impl WorkState {
 }
 
 /// 矩形（DIP / 工作区坐标）。TS 版注释里写"物理像素"是历史口误，
-/// 实际全程 DIP（RUST-REWRITE.md §3.5 已勘误），Rust 侧统一为 DIP。
+/// 实际全程 DIP，Rust 侧统一为 DIP。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
     pub x: f64,

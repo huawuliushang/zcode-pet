@@ -1,4 +1,4 @@
-//! Phase 1 门禁 POC（RUST-REWRITE.md §5）——一条 exe 验证七件事：
+//! Phase 1 门禁 POC——一条 exe 验证七件事：
 //!
 //!   1. wgpu 下透明 alpha 正确合成（无黑/白底）；
 //!   2. always_on_top 正确 + 不抢焦点（WS_EX_NOACTIVATE）+ 不占任务栏 + 无阴影；

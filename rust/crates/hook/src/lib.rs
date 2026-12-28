@@ -1,4 +1,4 @@
-//! zcode-pet 的 hook 逻辑（RUST-REWRITE.md Phase 0 起步 / Phase 5 并入主 exe）。
+//! zcode-pet 的 hook 逻辑。
 //!
 //! 这个 crate 仍独立成 lib：主程序 `zcode-pet.exe hook` 子命令与独立回落二进制
 //! `zcode-pet-hook.exe` 跑的是同一份代码。它挡在 ZCode 每次工具调用之前，**必须秒回**：
@@ -31,7 +31,7 @@ use std::time::Duration;
 /// stdin 兜底时长：与旧 notify.mjs 的 `setTimeout(300)` 同口径——某些宿主不关闭 stdin。
 pub const STDIN_CAP: Duration = Duration::from_millis(300);
 
-/// 桥端口。主程序桥固定 7411（见 RUST-REWRITE.md §3.5）；`ZCODE_PET_PORT` 兼容保留：
+/// 桥端口。主程序桥固定 7411；`ZCODE_PET_PORT` 兼容保留：
 /// 非法值一律回落 7411。
 pub fn bridge_port() -> u16 {
     std::env::var("ZCODE_PET_PORT")

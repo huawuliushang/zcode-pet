@@ -9,7 +9,7 @@
 | 源码 | libvpx 1.16.0（crates.io `vp9-src` 0.1.2 的 vendored 源码；构建现场 `D:\tmp\ffbuild\libvpx`） |
 | 许可 | **BSD-3-Clause**（本目录 `vpx-LICENSE`，与本项目 MIT 兼容，随包分发需保留声明） |
 | 构建 | `assets/ffmpeg/README.md` §1 的完整配方（MSVC 14.52 + nasm 2.16.03 + GNU make；`--size-limit=7680x7680`） |
-| 链接 | 全量编译（编码器+解码器），链接器按对象粒度只拉解码路径所需对象——exe 实际增重见 RUST-REWRITE.md 指标表 |
+| 链接 | 全量编译（编码器+解码器），链接器按对象粒度只拉解码路径所需对象 |
 | 配套 | `src/video/webm.rs`（EBML/BlockAdditional 解析）与 `src/video/vpx.rs`（手写最小绑定，ABI 版本 12） |
 
 ## 为什么全量编译而不裁编码器

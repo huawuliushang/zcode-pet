@@ -1,4 +1,4 @@
-//! 动画解码层：解码 worker 线程 + 帧环（RUST-REWRITE.md §4.4 / §4.6 动画链）。
+//! 动画解码层：解码 worker 线程 + 帧环。
 //!
 //! 分工：
 //!   - **worker 线程**（[`DecoderWorker`]）：按请求解一段动画，把预乘 RGBA 帧推进

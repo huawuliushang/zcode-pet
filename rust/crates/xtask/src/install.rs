@@ -41,7 +41,7 @@ pub fn run(args: &[String], uninstall_alias: bool) -> i32 {
 
     let root = util::root();
     let config_path = util::home_dir().join(".zcode").join("cli").join("config.json");
-    // Phase 5（RUST-REWRITE.md）：hook 是独立的极小 exe（~4ms/次）——主 exe 链接
+    // hook 是独立的极小 exe（~4ms/次）——主 exe 链接
     // egui/托盘/SQLite 后仅进程初始化就 ~80ms，不能走 hook 热路径。全局 hooks 直指
     // 构建产物 rust/target/release/zcode-pet-hook.exe；`cargo xtask build` 重建后无需再拷。
     let hook_exe = root

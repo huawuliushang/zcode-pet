@@ -1,4 +1,4 @@
-//! zcode-pet 纯逻辑层 —— 原 `src/shared` 的 Rust 移植（RUST-REWRITE.md Phase 3）。
+//! zcode-pet 纯逻辑层 —— 原 `src/shared` 的 Rust 移植。
 //!
 //! 边界与 TS 版一致：**只放纯函数/类型/常量**，不含任何平台依赖（窗口/Win32/文件系统
 //! 都不在这里）；两端（桌宠主逻辑与桥/服务线程）共用同一份。

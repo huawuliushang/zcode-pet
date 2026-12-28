@@ -1,6 +1,6 @@
 //! GUI 主循环：把桥/配置存储/解码 worker/舞台接起来（原 renderer.ts + main/index.ts 编排）。
 //!
-//! 事件流（单进程 = 函数调用直连，原 IPC 层整体消失，见 RUST-REWRITE.md §4.2）：
+//! 事件流（单进程 = 函数调用直连，原 IPC 层整体消失）：
 //!   桥线程 --mpsc--> egui update：ZCode 事件 → reduce_event → 状态机 → stage.play/say
 //!   stage --Command--> app：挪窗口(ViewportCommand::OuterPosition) / 请求解码(worker) /
 //!                          存位置/朝向(ConfigStore 防抖)
@@ -1856,7 +1856,7 @@ fn speed_badge_rect(margin: f32, size: f32, height: f32, text: Vec2, work_area: 
 }
 
 /// 右键菜单的视口尺寸口径（窗口局部 DIP）：`(inset, max_w, max_h)`。
-/// 贴光标弹出时四边留 `inset=4px`（RUST-REWRITE「菜单」节）；高度上限 `max(120, vh-8)`
+/// 贴光标弹出时四边留 `inset=4px`；高度上限 `max(120, vh-8)`
 /// 内部滚动，宽度上限 `min(220, max(120, vw-8))`——宠物贴屏幕底/边时窗口本身伸到
 /// 任务栏/屏外，菜单必须按「窗口 ∩ 当前屏工作区」夹取，否则下半截掉出屏外。
 fn menu_limits(vw: f32, vh: f32) -> (f32, f32, f32) {

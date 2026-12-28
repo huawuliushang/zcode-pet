@@ -136,7 +136,7 @@ pub fn run(args: &[String]) -> i32 {
 ///
 /// 语义照搬 clean-plugin-cache.mjs（3 次重试、200ms 间隔、ENOENT 视为已删、删后复核）。
 /// 原 JS 手写遍历是为了绕 Node rmSync 在「Windows + 中文用户名路径」下静默假成功的
-/// bug；Rust std::fs::remove_dir_all 没有这个毛病（RUST-REWRITE.md 有存档），但重试 +
+/// bug；Rust std::fs::remove_dir_all 没有这个毛病，但重试 +
 /// 删后复核的防御语义保留——Windows 上文件被占用照样会让删除失败。
 fn remove_tree(target: &Path) -> std::io::Result<()> {
     const RETRIES: u32 = 3;

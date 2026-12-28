@@ -3,8 +3,8 @@
 //!
 //! 为什么用 Get-Process 双快照差分而不是 Get-Counter：
 //!   中文 Windows 的性能计数器名是本地化的（'\Process' → '\进程'），英文路径直接查会炸；
-//!   Process.TotalProcessorTime 差分 / 时间窗 = 占用核数×100（单核口径，与 RUST-REWRITE.md
-//!   指标表同口径），语言无关。私有内存用 PrivateMemorySize64（私有提交），任务管理器
+//!   Process.TotalProcessorTime 差分 / 时间窗 = 占用核数×100（单核口径），语言无关。
+//!   私有内存用 PrivateMemorySize64（私有提交），任务管理器
 //!   「内存」列（私有工作集）略低于它，作为上限参考。
 //!
 //! 为什么编排搬进 Rust 后里面还是一段 PowerShell：进程度量本身要靠 Windows 的
