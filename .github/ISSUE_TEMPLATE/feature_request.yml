@@ -1,0 +1,18 @@
+name: 功能建议
+description: 新功能、交互或动画素材改进
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 想法
+      description: 想增加或改进什么？
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 使用场景 / 补充
+      description: 为什么需要、现有做法有什么不便

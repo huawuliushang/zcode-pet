@@ -1,5 +1,9 @@
 # zcode-pet
 
+<p align="center">
+  <img src="assets/logo-glm.png" alt="ZCode 桌宠" width="160">
+</p>
+
 一只住在 Windows 桌面上的 GLM 女仆，盯着你的 ZCode 干活：你提问她托腮想，调工具她埋头点按，
 要权限批准她举手（气泡变橙），失败垂头、收工蹦跳；ZCode 没开时她自己溜达、打盹、被拖来甩去。
 
@@ -71,7 +75,7 @@ ZCode 会添加插件市场 `zcode-pet-market` 并安装 `zcode-pet`，按提示
 cd rust && cargo xtask build-plugin   # 构建 + 组装自包含插件 → ../plugins/zcode-pet（≈30MB）
 ```
 
-ZCode「插件市场 → 添加插件市场」粘贴本机生成的 `plugins` 目录（如 `D:\git\pet\plugins`），
+ZCode「插件市场 → 添加插件市场」粘贴本机生成的 `plugins` 目录（默认是仓库上级目录下的 `plugins`），
 安装后**新建任务**即自动拉起。
 
 插件 hooks 是唯一注册方式；`cargo xtask install`（写全局 hooks，临时开发用）不要与它同装——
@@ -198,4 +202,4 @@ run 页面 Artifacts 直接下载（保留 14 天），本机不装 Rust 也能�
 转码脚本 `rust/crates/xtask/src/port_glm.rs` 为原创代码；Rust 依赖清单见各 `Cargo.toml`
 （egui / windows / rusqlite / tiny_http 等，均 MIT 兼容）。
 
-本仓库整体以 [MIT](LICENSE) 协议发布。
+本仓库整体以 [MIT](LICENSE) 协议发布；第三方组件与完整许可文本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

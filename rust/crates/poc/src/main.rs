@@ -10,8 +10,8 @@
 //!   7. 实测指标：空闲 RSS / 冷启动 / exe 体积（stderr 打点 + 任务管理器/PowerShell）。
 //!
 //! eframe 0.38 的 App 主方法叫 `ui`（不再叫 `update`，ctx 从 ui.ctx() 拿）。
-//! 运行：`cargo run -p zcode-pet-poc -- [webp路径]`（默认 D:/tmp/idle.webp，
-//! Phase 2 试转产物）。窗口操作：左键在命中框（金框）内拖拽、右侧「设置…」开第二窗、
+//! 运行：`cargo run -p zcode-pet-poc -- <webp路径>`（需显式传 WebP 文件；Phase 1 试转产物）。
+//! 窗口操作：左键在命中框（金框）内拖拽、右侧「设置…」开第二窗、
 //! 「转身」演示镜像通道。
 
 use std::path::PathBuf;
@@ -550,10 +550,7 @@ mod platform {
 }
 
 fn find_default_webp() -> String {
-    let candidates = [
-        PathBuf::from("D:/tmp/idle.webp"),
-        PathBuf::from("../assets/webm/idle.webp"),
-    ];
+    let candidates = [PathBuf::from("idle.webp")];
     for c in candidates {
         if c.exists() {
             return c.to_string_lossy().into_owned();
@@ -565,7 +562,9 @@ fn find_default_webp() -> String {
 fn install_fonts(cc: &eframe::CreationContext<'_>) {
     let mut fonts = egui::FontDefinitions::default();
     // 上首软糖体（仓库内单一 face TTF）
-    if let Ok(bytes) = std::fs::read("D:/git/pet/zcode-pet/assets/上首软糖体.ttf") {
+    let font_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../assets/上首软糖体.ttf");
+    if let Ok(bytes) = std::fs::read(font_path) {
         fonts
             .font_data
             .insert("ruantang".into(), egui::FontData::from_owned(bytes).into());

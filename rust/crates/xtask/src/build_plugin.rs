@@ -15,6 +15,8 @@
 //!   assets/ffmpeg/                随包最小 ffmpeg.exe（3.61MB，FFmpeg 9.1，含 LGPL 许可文本）
 //!   assets/logo-glm.png           设置页品牌头像 + 托盘图标（运行期按 assets/ 路径读，必须随包）
 //!   assets/icon.ico               桌面快捷方式图标（创建快捷方式时复制到 userData 稳定路径）
+//!   LICENSE                       项目 MIT 许可（分发副本必须随包）
+//!   THIRD_PARTY_NOTICES.md        第三方组件声明（libvpx BSD-3 / FFmpeg LGPL 等）
 //!
 //! 不再打包：Electron runtime（~350MB）、app/lib、notify 脚本、
 //! 上首软糖体.ttf（已 `include_bytes!` 进 exe；仓库里仍保留原文件供构建/换字体）。
@@ -153,6 +155,20 @@ pub fn run(out_parent_arg: Option<&str>) -> i32 {
     if let Err(e) = std::fs::copy(&hooks_src, out.join("hooks").join("hooks.json")) {
         eprintln!("[build-plugin] 拷贝 hooks.json 失败：{e}");
         return 1;
+    }
+
+    // ---------- 许可文本（MIT + 第三方声明，分发副本必须随包保留） ----------
+
+    for name in ["LICENSE", "THIRD_PARTY_NOTICES.md"] {
+        let src = root.join(name);
+        if !src.is_file() {
+            eprintln!("[build-plugin] 找不到 {name}（许可文本必须随包分发）");
+            return 1;
+        }
+        if let Err(e) = std::fs::copy(&src, out.join(name)) {
+            eprintln!("[build-plugin] 拷贝 {name} 失败：{e}");
+            return 1;
+        }
     }
 
     // ---------- 主程序 + 低延迟 hook 入口 ----------
