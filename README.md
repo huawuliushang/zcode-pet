@@ -9,12 +9,26 @@
 
 > **AI 开发项目**：本项目的代码、文档与发布流程由 AI 编程助手辅助开发完成。
 
-> 分支说明：`legacy-electron` 是 v0.2.x Electron 时代的**历史存档分支，已封版、不再维护**；
+> **分支说明**：`legacy-electron` 是 v0.2.x Electron 时代的**历史存档分支，已封版、不再维护**；
 > 当前开发全部在 `main`。
+
+## 目录
+
+- [直接安装](#直接安装)
+- [用法](#用法)
+- [架构](#架构)
+- [配置](#配置)
+- [自定义动画与形象](#自定义动画与形象)
+- [事件与状态](#事件与状态)
+- [Token 速度角标](#token-速度角标)
+- [本地构建与运行](#本地构建与运行)
+- [开发与测试](#开发与测试)
+- [排查](#排查)
+- [来源与许可](#来源与许可)
 
 ## 直接安装
 
-> 装好后运行不依赖 Rust / ffmpeg，本机无需安装构建工具。
+> 装好后运行不依赖 Rust / ffmpeg，本机无需安装任何构建工具。
 
 ### 一句话安装
 
@@ -25,28 +39,26 @@
 ZCode 会添加插件市场 `zcode-pet-market` 并安装 `zcode-pet`，按提示确认即可。装好后**新建任务**
 生效（自动拉起只在 SessionStart；托盘退出后等下次新会话或跑 `/pet`）。
 
-### 手工安装（GitHub 仓库，不用本地 Rust）
+### 手动安装（GitHub 仓库）
 
 1. 打开 ZCode 的插件市场（插件管理 → 发现）；
 2. 点右上角 **+** → **GitHub 仓库**，填 `huawuliushang/zcode-pet`，确认添加市场 `zcode-pet-market`；
 3. 在市场里找到 **ZCode 桌宠**（`zcode-pet`），点安装并启用；
 4. 安装完成后**新建任务**即自动拉起（或托盘退出后等下次新会话 / 跑 `/pet`）。
 
-仓库根 `marketplace.json` + CI 打 tag 时提交回 main 的 `dist/zcode-pet` 组装产物就是安装载荷
-（ZCode 加 GitHub 来源时会克隆整个仓库，所以编译产物必须入库；`dist/` 平时被 .gitignore，
-只有 CI 的发版步会 `git add -f`）。发版流程：同一个提交里同步 bump
-`plugin/.zcode-plugin/plugin.json` 与 `marketplace.json` 的 version → 打 `v*` tag，CI 自动
-组装 dist、提交回 main 并发 Release（version 不一致会被 CI 挡下）。
+**安装载荷说明**：ZCode 添加 GitHub 仓库市场时会克隆整个仓库，因此仓库根目录的
+`marketplace.json` 与 `dist/zcode-pet/` 就是安装载荷（`dist/` 平时在 `.gitignore` 中，
+仅在打 `v*` tag 时由 CI 组装并提交回 main；发版流程见下文[「CI 与发布」](#ci-与发布)）。
 
 ## 用法
 
-| 操作          | 效果                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------ |
-| 左键点她      | 随机点击回应 + Q 弹                                                                  |
-| 按住拖动      | 跟鼠标走，松手按甩出速度抛出（重力 + 反弹）                                          |
-| 右键          | 打招呼 / 换个动作 / 摸摸头 / 转个身 / 回初始位置 / **设置** / 隐藏我                                 |
-| 托盘          | 左键打开设置；右键：显示我/隐藏我、换个动作、设置…、重载配置、打开 ZCode、退出        |
-| `/pet` 斜命令 | 查看状态；`/pet dance`、`/pet play <动作名>`（中英文都行）、`reset`                   |
+| 操作          | 效果                                                                          |
+| ------------- | ----------------------------------------------------------------------------- |
+| 左键点她      | 随机点击回应 + Q 弹                                                           |
+| 按住拖动      | 跟鼠标走，松手按甩出速度抛出（重力 + 反弹）                                   |
+| 右键          | 打招呼 / 换个动作 / 摸摸头 / 转个身 / 回初始位置 / **设置** / 隐藏我         |
+| 托盘          | 左键打开设置；右键：显示我/隐藏我、换个动作、设置…、重载配置、打开 ZCode、退出 |
+| `/pet` 斜命令 | 查看状态；`/pet dance`、`/pet play <动作名>`（中英文都行）、`reset`            |
 
 ## 架构
 
@@ -68,6 +80,8 @@ ZCode ──7 事件 hook──▶ zcode-pet-hook.exe（~4ms/次，stdout 恒空
 - **启动方式**（设置页「启动方式」分区，立即生效）：`startup.withZcode` 控制是否随 ZCode
   自动启动（默认开）；桌面快捷方式可独立勾选生成/删除，删除后可再勾选重新生成。快捷方式
   指向 `<userData>/bin/zcode-pet-launcher.exe`（稳定副本），升级换版本缓存目录后仍启动最新版。
+
+仓库结构：
 
 ```
 rust/crates/core/   纯逻辑：物理 / 状态机 / 配置 / 缓存比较（测试与源码同目录）
@@ -105,7 +119,7 @@ pets/<套件名>-animation/   人物套件：整套素材，「当前形象」�
 动画名 = 文件名（不含 .webm），中文可点名；**同名用户优先**（解析顺序：散装 → 当前套件 → 内置）。
 素材规格 640×360 VP9-alpha webm。
 
-## 事件 → 状态
+## 事件与状态
 
 规则在 `rust/crates/core/src/zcode_state.rs`（纯函数，测试钉契约）；动画与文案来自默认配置，改配置即换：
 
@@ -119,16 +133,16 @@ pets/<套件名>-animation/   人物套件：整套素材，「当前形象」�
 | `PermissionRequest`  | waiting  | waiting   | 等你点头呢（跑命令） |
 | `Stop`               | done     | jump      | 收工～               |
 
-## tokens 速度角标
+## Token 速度角标
 
 干活时脚下 ⚡ 角标显示当次生成速度，收工定格为本轮总量 + 纯生成速度（设置页可关）。数据是后台
 线程**只读轮询** ZCode 的用量 SQLite（零写入），库不可用时静默隐藏，其余功能不受影响。
 
-## 自己打包运行安装
+## 本地构建与运行
 
-构建只需要 Rust 工具链（cargo，MSVC 目标）；装好后运行不依赖 Rust / ffmpeg。
+从源码构建只需要 Rust 工具链（cargo，MSVC 目标）；产物运行时不依赖 Rust / ffmpeg。
 
-### 本地构建安装（插件方式）
+### 构建插件并本地安装
 
 ```bash
 cd rust && cargo xtask build-plugin   # 构建 + 组装自包含插件 → ../plugins/zcode-pet（≈30MB）
@@ -141,9 +155,9 @@ ZCode「插件市场 → 添加插件市场」粘贴本机生成的 `plugins` �
 检测到市场已装会直接拒绝（`--force` 可强制）。插件版本缓存按版本各留一份，新版启动时自动清
 更旧副本；手动 `cargo xtask clean-cache [--all|--dry-run]`。
 
-注意：dev 市场版与 GitHub 市场版是两个不同的插件 id，**不要同时装**（hooks 会双份上报）。
+> 本地构建的市场（dev 市场）与 GitHub 市场是两个不同的插件 id，**不要同时安装**（hooks 会双份上报）。
 
-### 源码运行（开发）
+### 源码运行
 
 ```bash
 cd rust
@@ -160,7 +174,9 @@ cargo xtask uninstall   # 只删自己的条目
 cargo xtask port-glm <解压路径>   # 仓库根 / builds/<版本> / assets 任意一层都认
 ```
 
-## 开发
+## 开发与测试
+
+### 常用命令
 
 ```bash
 cargo xtask verify        # 素材校验 + cargo test --workspace + cargo clippy -D warnings
@@ -169,7 +185,9 @@ cargo xtask build-plugin  # 构建 + 组装插件发行目录
 cargo xtask perf          # CPU/内存采样（配 ZCODE_PET_TRACE=1 输出分段 trace.log）
 ```
 
-单测与源码同目录（`#[cfg(test)]`），契约数字钉在测试里。截图自检（无 GUI 观察 / CI 验收）：
+单测与源码同目录（`#[cfg(test)]`），契约数字钉在测试里。
+
+### 截图自检（无 GUI 观察 / CI 验收）
 
 ```bash
 ZCODE_PET_SHOT=./shot.png rust/target/release/zcode-pet.exe                                # 待机画面
@@ -177,13 +195,27 @@ ZCODE_PET_SHOT=./shot.png ZCODE_PET_SHOT_EVENT=PermissionRequest rust/target/rel
 ZCODE_PET_SETTINGS_SHOT=./settings.png rust/target/release/zcode-pet.exe                   # 设置窗
 ```
 
-环境变量：`ZCODE_PET_ROOT`（仓库根）、`ZCODE_PET_USER_DATA`（隔离用户目录，hook 读 `startup.withZcode` 与写启动器指针时也认）、`ZCODE_PET_FFMPEG`、
-`ZCODE_PET_DECODER=ffmpeg`（强制回落管道）、`ZCODE_PET_LOG=0`、`ZCODE_PET_DISABLE_AUTOSTART=1`、
-`ZCODE_PET_TRACE=1`、`ZCODE_PET_RENDERER=wgpu`（实验性，CPU 减半但内存 +270MB，
-需 `cargo xtask build --features wgpu`）。
+### 环境变量
 
-push 后 CI（GitHub Actions，windows runner）自动跑 verify 并上传编译好的插件包——
-run 页面 Artifacts 直接下载（保留 14 天），本机不装 Rust 也能拿到成品；打 `v*` tag 额外发 Release（附 zip）。
+- `ZCODE_PET_ROOT`：仓库根目录
+- `ZCODE_PET_USER_DATA`：隔离用户目录（hook 读 `startup.withZcode` 与写启动器指针时也认）
+- `ZCODE_PET_FFMPEG`：指定回落 ffmpeg 路径
+- `ZCODE_PET_DECODER=ffmpeg`：强制使用 ffmpeg 管道解码
+- `ZCODE_PET_LOG=0`：关闭日志
+- `ZCODE_PET_DISABLE_AUTOSTART=1`：禁用自启
+- `ZCODE_PET_TRACE=1`：输出分段 `trace.log`
+- `ZCODE_PET_RENDERER=wgpu`：实验性 wgpu 渲染（CPU 减半但内存 +270MB，需
+  `cargo xtask build --features wgpu`）
+
+### CI 与发布
+
+`push` 后 CI（GitHub Actions，windows runner）自动跑 verify 并上传编译好的插件包——
+run 页面 Artifacts 直接下载（保留 14 天），本机不装 Rust 也能拿到成品；打 `v*` tag 额外发
+Release（附 zip）。
+
+发版流程：在同一个提交里同步更新 `rust/Cargo.toml`、`plugin/.zcode-plugin/plugin.json`、
+`marketplace.json` 的版本号 → 打 `v*` tag；CI 会校验两处插件版本一致、自动组装
+`dist/zcode-pet` 并提交回 main，同时生成 Release 与 zip。
 
 ## 排查
 
@@ -198,11 +230,11 @@ run 页面 Artifacts 直接下载（保留 14 天），本机不装 Rust 也能�
 
 ## 来源与许可
 
-| 来源                                                                                          | 取用                                                         | 许可                        |
-| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------- |
-| [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)                                            | 抛掷物理、气泡字体、640×360 素材几何与套件目录约定           | MIT                         |
-| [zcode-fox-widget](https://github.com/pigeon189/zcode-fox-widget)                             | hooks + 本地服务 + 独立透明浮层的架构与防坑经验              | MIT                         |
-| [FFmpeg](https://ffmpeg.org) 9.1 / [libvpx](https://chromium.googlesource.com/webm/libvpx) 1.16 | 随包回落解码器 / 进程内解码（静态链接）                      | LGPL 2.1+ / BSD-3（随附许可文本） |
+| 来源                                                                                          | 取用                                                       | 许可                             |
+| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | -------------------------------- |
+| [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)                                            | 抛掷物理、气泡字体、640×360 素材几何与套件目录约定         | MIT                              |
+| [zcode-fox-widget](https://github.com/pigeon189/zcode-fox-widget)                             | hooks + 本地服务 + 独立透明浮层的架构与防坑经验            | MIT                              |
+| [FFmpeg](https://ffmpeg.org) 9.1 / [libvpx](https://chromium.googlesource.com/webm/libvpx) 1.16 | 随包回落解码器 / 进程内解码（静态链接）                    | LGPL 2.1+ / BSD-3（随附许可文本） |
 
 转码脚本 `rust/crates/xtask/src/port_glm.rs` 为原创代码；Rust 依赖清单见各 `Cargo.toml`
 （egui / windows / rusqlite / tiny_http 等，均 MIT 兼容）。
