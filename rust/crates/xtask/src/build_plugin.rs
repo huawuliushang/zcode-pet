@@ -18,16 +18,24 @@
 //! 不再打包：Electron runtime（~350MB）、app/lib、notify 脚本、
 //! 上首软糖体.ttf（已 `include_bytes!` 进 exe；仓库里仍保留原文件供构建/换字体）。
 //!
-//! 用法（先 `cargo xtask build`，或直接让本命令自己跑不了——本命令不做构建，缺产物会拒）：
+//! 用法（自动先构建 release，再组装）：
 //!   cargo xtask build-plugin                 # 输出到 ../plugins/zcode-pet
 //!   cargo xtask build-plugin <输出父目录>     # 自定义
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::util;
+use crate::{build, util};
 
 pub fn run(out_parent_arg: Option<&str>) -> i32 {
+    // 原版 `npm run build:plugin` = build-rust && build-plugin，构建+组装是一体的；
+    // 0.3.2 去 Node 化时曾拆成「只组装、缺产物直接拒」，结果 CI 首跑就栽在
+    // 「runner 上没有 release 产物」（本地有缓存从来没暴露）——恢复自动先构建，
+    // 下面的缺产物检查降级为保险丝。
+    let code = build::build(&[]);
+    if code != 0 {
+        return code;
+    }
     let root = util::root();
     let src_plugin = root.join("plugin");
     let out_parent = match out_parent_arg {
@@ -55,11 +63,11 @@ pub fn run(out_parent_arg: Option<&str>) -> i32 {
     // ---------- 前置检查：缺什么就直说，别产出一个半残插件 ----------
 
     if !exe_src.is_file() {
-        eprintln!("[build-plugin] 找不到 Rust 主程序产物 rust/target/release/zcode-pet.exe，先运行 cargo xtask build");
+        eprintln!("[build-plugin] 自动构建后仍找不到 rust/target/release/zcode-pet.exe（构建步骤出错？）");
         return 1;
     }
     if !hook_exe_src.is_file() {
-        eprintln!("[build-plugin] 找不到 Rust hook 产物 rust/target/release/zcode-pet-hook.exe，先运行 cargo xtask build");
+        eprintln!("[build-plugin] 自动构建后仍找不到 rust/target/release/zcode-pet-hook.exe（构建步骤出错？）");
         return 1;
     }
     if !root.join("assets").join("config.default.jsonc").is_file() {
