@@ -9,3 +9,6 @@ node_modules/
 
 # 日志
 *.log
+
+# Rust 构建产物（工作目录跨分支共享，防误提交）
+rust/target/

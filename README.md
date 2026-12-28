@@ -2,7 +2,9 @@
 
 一只住在 Windows 桌面上的 Q 版蓝发小女仆（GLM 女仆），盯着你的 ZCode 干活：你提问她托腮想，调工具她埋头点按，**要权限批准她举手、气泡变橙色**（ZCode 在后台也看得见），失败垂头、收工蹦跳。ZCode 没开时她自己溜达、打盹、被拖来甩去。
 
-> **私有仓库（自用）**：角色素材（素材上游 衍生，非商用）已入库供本人跨机使用；**转公开前必须移除素材并重写 git 历史**，见[参考与来源](#参考与来源)。
+> ⚠ **历史存档分支（已封版，不再维护）**：本分支是 v0.2.x Electron 时代的代码，仅作回退参考；
+> 当前开发、文档与插件发布全部在 `main` 分支。
+
 
 ## 架构：独立进程 + 插件
 
@@ -84,7 +86,7 @@ npm run uninstall:zcode    # 只删自己的条目
 
 ### 更新角色素材（可选）
 
-装 [ffmpeg](https://ffmpeg.org)，从 [素材上游 releases](https://github.com/素材上游作者/素材上游/releases) 下载发行包解压：
+装 [ffmpeg](https://ffmpeg.org)，准备好素材源发行包解压：
 
 ```bash
 npm run port:glm -- <解压路径>   # 仓库根 / builds/<版本> / assets 任意一层都认
@@ -201,19 +203,9 @@ ZCODE_PET_SETTINGS_SHOT=./settings.png npx electron .                     # 设�
 
 | 来源                                                                                            | 是什么                        | 本项目取用了                                                                           | 许可                                         |
 | ----------------------------------------------------------------------------------------------- | ----------------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------- |
-| [素材上游](https://github.com/素材上游作者/素材上游)（素材上游项目，作者 素材上游作者）                      | 本地 AI 用量监控 + 多角色桌宠 | **GLM 女仆素材**：24 个 webm + 头像（`port-glm-assets.mjs` 本地转码）                  | 代码 Apache-2.0 + Commons Clause；素材非商用 |
 | [dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（作者 PC2005-cloud）                         | DSH 侧桌宠插件                | **抛掷物理**（整体移植）、气泡字体、640×360 VP9-alpha 几何、套件目录约定               | MIT                                          |
 | [zcode-fox-widget](https://github.com/pigeon189/zcode-fox-widget)（狐娘小挂件，作者 pigeon189） | 同型 ZCode 插件挂件           | **架构型**（hooks + 本地服务 + 独立 Electron 浮层）、防冻结四开关、取证日志、hook 防御 | MIT                                          |
 
-### 素材与许可红线
-
-角色素材来自 素材上游 发行包的 glm 角色（本地转码到 640×360 / FEET_Y=330 几何），字体来自 dsh-pet 的 `assets/fonts/`。素材上游 素材**不允许再分发**：代码 Apache-2.0 + Commons Clause，旧图 CC BY-NC-SA 4.0，GLM 立绘上游 THIRD_PARTY_NOTICES 注明「未验证通用再分发许可」——与本项目 MIT 均不兼容。私有自用不构成分发所以入库；**转公开前必须**移除素材并重写历史：
-
-```bash
-git filter-repo --invert-paths --path assets/webm --path assets/logo-glm.png
-```
-
-并在 `.git/info/exclude` 恢复这两条防回灌。`port-glm-assets.mjs` 是原创代码可随仓库分发。原 DSH 鲸鱼娘素材已于 2026-10-27 连 git 历史移除，本项目唯一形象是 GLM 女仆。
 
 ### 代码借鉴明细
 
@@ -224,11 +216,11 @@ git filter-repo --invert-paths --path assets/webm --path assets/logo-glm.png
 ### 谱系
 
 ```
-素材一脉：JAdpp/dsh-whale-galgame → 素材上游作者/素材上游（GLM 为 11 角色之一）→ 本项目形象
+素材一脉：JAdpp/dsh-whale-galgame → 本项目形象（经多轮深度修改）
           同谱系 dsh-pet（PC2005-cloud）→ 本项目物理 / 字体 / 素材约定
 挂件一脉：MeteorNOX 的 DSH 版 → zcode-whale-widget → pigeon189/zcode-fox-widget → 本项目架构型
 ```
 
 ## 许可
 
-代码 MIT；GLM 角色素材遵循 素材上游 的非商用许可，不随本仓库分发（见[参考与来源](#参考与来源)）。
+本仓库整体以 MIT 协议发布。
