@@ -166,4 +166,4 @@ run 页面 Artifacts 直接下载（保留 14 天），本机不装 Rust 也能�
 转码脚本 `rust/crates/xtask/src/port_glm.rs` 为原创代码；Rust 依赖清单见各 `Cargo.toml`
 （egui / windows / rusqlite / tiny_http 等，均 MIT 兼容）。
 
-本仓库整体以 MIT 协议发布（见 [LICENSE](LICENSE)）。
+本仓库整体以 [MIT](LICENSE) 协议发布。
