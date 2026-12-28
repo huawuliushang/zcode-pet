@@ -32,6 +32,22 @@ ZCode 会添加插件市场 `zcode-pet-market` 并安装 `zcode-pet`，按提示
 3. 在市场里找到 **ZCode 桌宠**（`zcode-pet`），点安装并启用；
 4. 安装完成后**新建任务**即自动拉起（或托盘退出后等下次新会话 / 跑 `/pet`）。
 
+仓库根 `marketplace.json` + CI 打 tag 时提交回 main 的 `dist/zcode-pet` 组装产物就是安装载荷
+（ZCode 加 GitHub 来源时会克隆整个仓库，所以编译产物必须入库；`dist/` 平时被 .gitignore，
+只有 CI 的发版步会 `git add -f`）。发版流程：同一个提交里同步 bump
+`plugin/.zcode-plugin/plugin.json` 与 `marketplace.json` 的 version → 打 `v*` tag，CI 自动
+组装 dist、提交回 main 并发 Release（version 不一致会被 CI 挡下）。
+
+## 用法
+
+| 操作          | 效果                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------ |
+| 左键点她      | 随机点击回应 + Q 弹                                                                  |
+| 按住拖动      | 跟鼠标走，松手按甩出速度抛出（重力 + 反弹）                                          |
+| 右键          | 打招呼 / 换个动作 / 摸摸头 / 转个身 / 回初始位置 / **设置** / 隐藏我                                 |
+| 托盘          | 左键打开设置；右键：显示我/隐藏我、换个动作、设置…、重载配置、打开 ZCode、退出        |
+| `/pet` 斜命令 | 查看状态；`/pet dance`、`/pet play <动作名>`（中英文都行）、`reset`                   |
+
 ## 架构
 
 纯 Rust 单进程（v0.3.0 起，egui + Win32 透明置顶窗，不再是 Electron），经 ZCode 插件 hooks 联动：
@@ -61,16 +77,6 @@ rust/crates/pet/    主程序 zcode-pet
 rust/crates/xtask/  开发/打包编排：cargo xtask <子命令>（必须在 rust/ 目录下跑）
 plugin/             ZCode 插件源码        assets/  默认配置 + webm + 随包 ffmpeg + logo
 ```
-
-## 用法
-
-| 操作          | 效果                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------ |
-| 左键点她      | 随机点击回应 + Q 弹                                                                  |
-| 按住拖动      | 跟鼠标走，松手按甩出速度抛出（重力 + 反弹）                                          |
-| 右键          | 打招呼 / 换个动作 / 摸摸头 / 转个身 / 回初始位置 / **设置** / 隐藏我                                 |
-| 托盘          | 左键打开设置；右键：显示我/隐藏我、换个动作、设置…、重载配置、打开 ZCode、退出        |
-| `/pet` 斜命令 | 查看状态；`/pet dance`、`/pet play <动作名>`（中英文都行）、`reset`                   |
 
 ## 配置
 
@@ -178,12 +184,6 @@ ZCODE_PET_SETTINGS_SHOT=./settings.png rust/target/release/zcode-pet.exe        
 
 push 后 CI（GitHub Actions，windows runner）自动跑 verify 并上传编译好的插件包——
 run 页面 Artifacts 直接下载（保留 14 天），本机不装 Rust 也能拿到成品；打 `v*` tag 额外发 Release（附 zip）。
-
-仓库根 `marketplace.json` + CI 打 tag 时提交回 main 的 `dist/zcode-pet` 组装产物就是安装载荷
-（ZCode 加 GitHub 来源时会克隆整个仓库，所以编译产物必须入库；`dist/` 平时被 .gitignore，
-只有 CI 的发版步会 `git add -f`）。发版流程：同一个提交里同步 bump
-`plugin/.zcode-plugin/plugin.json` 与 `marketplace.json` 的 version → 打 `v*` tag，CI 自动
-组装 dist、提交回 main 并发 Release（version 不一致会被 CI 挡下）。
 
 ## 排查
 
