@@ -36,7 +36,7 @@ pub enum LaunchOutcome {
 /// exe 所在目录（或最多 6 层祖先内）是否有 `assets/config.default.jsonc`。
 /// 与 `app::find_root_dir` 的上溯口径一致：覆盖发行版（同目录）与源码开发版
 /// （`rust/target/release/zcode-pet.exe` 上溯 4 层回到仓库根）。
-fn exe_has_assets(exe: &Path) -> bool {
+pub fn exe_has_assets(exe: &Path) -> bool {
     let Some(mut dir) = exe.parent() else {
         return false;
     };
@@ -50,6 +50,11 @@ fn exe_has_assets(exe: &Path) -> bool {
         }
     }
     false
+}
+
+/// exe 存在且旁边（或祖先目录）能找到 assets/config.default.jsonc——可启动的桌宠。
+pub fn is_usable_pet_exe(exe: &Path) -> bool {
+    exe.is_file() && exe_has_assets(exe)
 }
 
 /// 找要拉起的桌宠 exe：
@@ -79,17 +84,33 @@ pub fn launch_pet(plugin_root: Option<&Path>) -> LaunchOutcome {
     let Some(target) = find_launch_target(current.as_deref(), plugin_root) else {
         return LaunchOutcome::NoRuntime;
     };
+    spawn_pet(&target.exe, true)
+}
 
-    let mut cmd = Command::new(&target.exe);
+/// 桌面启动器用：按指定 exe 以**非绑定**模式拉起（不跟 ZCode 生命周期）。
+pub fn launch_standalone(exe: &Path) -> LaunchOutcome {
+    if !is_usable_pet_exe(exe) {
+        return LaunchOutcome::NoRuntime;
+    }
+    spawn_pet(exe, false)
+}
+
+fn spawn_pet(exe: &Path, bound: bool) -> LaunchOutcome {
+    let mut cmd = Command::new(exe);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .env_remove("ELECTRON_RUN_AS_NODE")
-        .env_remove("NODE_OPTIONS")
-        .env("ZCODE_PET_BOUND_TO_ZCODE", "1");
+        .env_remove("NODE_OPTIONS");
+    if bound {
+        cmd.env("ZCODE_PET_BOUND_TO_ZCODE", "1");
+    } else {
+        // 父进程环境若遗留绑定标记要剔除：桌面启动的实例独立常驻
+        cmd.env_remove("ZCODE_PET_BOUND_TO_ZCODE");
+    }
     #[cfg(windows)]
     {
-        // 无控制台、独立进程组：hook 自己马上退，桌宠活到 ZCode 退出（或用户手动关）。
+        // 无控制台、独立进程组：hook/启动器自己马上退，桌宠活到用户关或 ZCode 退出。
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -100,7 +121,7 @@ pub fn launch_pet(plugin_root: Option<&Path>) -> LaunchOutcome {
     match cmd.spawn() {
         // Child 不 wait：Windows 无僵尸问题，直接放手让它独立跑
         Ok(child) => LaunchOutcome::Launched {
-            exe: target.exe,
+            exe: exe.to_path_buf(),
             pid: child.id(),
         },
         Err(err) => LaunchOutcome::SpawnError(err.to_string()),

@@ -10,10 +10,12 @@
 //!   hooks/hooks.json              七个事件 → `${ZCODE_PLUGIN_ROOT}\zcode-pet-hook.exe`
 //!   zcode-pet.exe                 Rust 主程序（GUI 桌宠；带 `hook` 子命令备用；内嵌字体/图标）
 //!   zcode-pet-hook.exe            低延迟 hook 入口（~4ms；主 exe 启动要 ~80ms，不能上关键路径）
+//!   zcode-pet-launcher.exe        桌面快捷方式的稳定启动器（极小 GUI exe，解析最新版本并独立拉起）
 //!   assets/config.default.jsonc   默认配置（唯一默认值来源）
 //!   assets/webm/                  动画素材（原 webm，15.77MB）
 //!   assets/ffmpeg/                随包最小 ffmpeg.exe（3.61MB，FFmpeg 9.1，含 LGPL 许可文本）
 //!   assets/logo-glm.png           设置页品牌头像 + 托盘图标（运行期按 assets/ 路径读，必须随包）
+//!   assets/icon.ico               桌面快捷方式图标（创建快捷方式时复制到 userData 稳定路径）
 //!
 //! 不再打包：Electron runtime（~350MB）、app/lib、notify 脚本、
 //! 上首软糖体.ttf（已 `include_bytes!` 进 exe；仓库里仍保留原文件供构建/换字体）。
@@ -59,6 +61,11 @@ pub fn run(out_parent_arg: Option<&str>) -> i32 {
         .join("target")
         .join("release")
         .join(util::bin_name("zcode-pet-hook"));
+    let launcher_exe_src = root
+        .join("rust")
+        .join("target")
+        .join("release")
+        .join(util::bin_name("zcode-pet-launcher"));
 
     // ---------- 前置检查：缺什么就直说，别产出一个半残插件 ----------
 
@@ -68,6 +75,14 @@ pub fn run(out_parent_arg: Option<&str>) -> i32 {
     }
     if !hook_exe_src.is_file() {
         eprintln!("[build-plugin] 自动构建后仍找不到 rust/target/release/zcode-pet-hook.exe（构建步骤出错？）");
+        return 1;
+    }
+    if !launcher_exe_src.is_file() {
+        eprintln!("[build-plugin] 自动构建后仍找不到 rust/target/release/zcode-pet-launcher.exe（构建步骤出错？）");
+        return 1;
+    }
+    if !root.join("assets").join("icon.ico").is_file() {
+        eprintln!("[build-plugin] 找不到 assets/icon.ico（桌面快捷方式图标）");
         return 1;
     }
     if !root.join("assets").join("config.default.jsonc").is_file() {
@@ -146,6 +161,7 @@ pub fn run(out_parent_arg: Option<&str>) -> i32 {
     for (src, dst_name) in [
         (exe_src, util::bin_name("zcode-pet")),
         (hook_exe_src, util::bin_name("zcode-pet-hook")),
+        (launcher_exe_src, util::bin_name("zcode-pet-launcher")),
     ] {
         if let Err(e) = std::fs::copy(&src, out.join(&dst_name)) {
             eprintln!("[build-plugin] 拷贝 {} 失败：{e}", dst_name);
@@ -164,6 +180,7 @@ pub fn run(out_parent_arg: Option<&str>) -> i32 {
     for (src, dst) in [
         (root.join("assets").join("config.default.jsonc"), assets.join("config.default.jsonc")),
         (root.join("assets").join("logo-glm.png"), assets.join("logo-glm.png")),
+        (root.join("assets").join("icon.ico"), assets.join("icon.ico")),
         (root.join("assets").join("webm"), assets.join("webm")),
         (root.join("assets").join("ffmpeg"), assets.join("ffmpeg")),
     ] {
@@ -177,7 +194,7 @@ pub fn run(out_parent_arg: Option<&str>) -> i32 {
     let total = util::dir_size(&out);
     println!("[build-plugin] 已组装：{}", out.display());
     println!(
-        "[build-plugin] 总计 {}（zcode-pet.exe + zcode-pet-hook.exe + assets + 插件清单）",
+        "[build-plugin] 总计 {}（zcode-pet.exe + zcode-pet-hook.exe + zcode-pet-launcher.exe + assets + 插件清单）",
         util::mb(total)
     );
     0

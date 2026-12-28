@@ -35,8 +35,9 @@
 //!   - 显示器几何用主屏缩放统一换算（本机单一 4K@200%：3840×2160 物理 → 1920×1080 DIP
 //!     与 Electron screen API 对齐）；混合 DPI 的逐屏精确换算留真机回归再细化。
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use zcode_pet_core::types::{DesktopGeometry, Rect};
 
@@ -57,6 +58,11 @@ static UI_CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
 /// 呈现后端 POC（Step 3）：ZCODE_PET_NO_LAYERED=1 时不叠 WS_EX_LAYERED|WS_EX_TRANSPARENT，
 /// 用来定位「每帧固定开销」里分层窗合成的占比。**仅实验**：开了它跨进程点击穿透会失效。
 static NO_LAYERED: AtomicBool = AtomicBool::new(false);
+/// 最近一次 UI 帧（完整帧或挂起心跳拍）完成时间（`monotonic_ms`，0=尚未出帧）。
+/// 看门狗线程用它判断主循环是否停摆（eframe overdue LogicOnly / 模态循环吞唤醒）。
+static LAST_UI_FRAME_MS: AtomicU64 = AtomicU64::new(0);
+/// 主循环当前是否应当持续出帧：可见或设置窗开着 = true，挂起态 = false（看门狗不干预）。
+static UI_EXPECT_FRAMES: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
 mod win {
@@ -70,7 +76,7 @@ mod win {
         DWM_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
     };
     use windows::Win32::Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, ScreenToClient, MONITORINFO, HDC,
+        EnumDisplayMonitors, GetMonitorInfoW, InvalidateRect, ScreenToClient, MONITORINFO, HDC,
     };
     use windows::Win32::System::Power::{POWERBROADCAST_SETTING, RegisterPowerSettingNotification};
     use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
@@ -494,6 +500,53 @@ mod win {
             }
         });
     }
+
+    /// 强制让主窗口收一条 WM_PAINT：看门狗兜底直接拉起一帧（winit WM_PAINT →
+    /// RedrawRequested → eframe 完整帧），绕开 egui repaint 门控/eframe 排程表。
+    pub fn force_repaint() {
+        let Some(hwnd_isize) = HWND_ISIZE.get().copied() else {
+            return;
+        };
+        let hwnd = HWND(hwnd_isize as *mut _);
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+
+    /// UI 心跳看门狗：`UI_EXPECT_FRAMES` 且超过 2s 未出帧时写 warn 日志并强制重绘。
+    /// 同一次停摆（心跳未前进）只报/强拉一次，避免模态文件对话框等长时间阻塞刷屏；
+    /// 兜住排程链断裂的最后一道自愈。
+    pub fn spawn_ui_watchdog() {
+        static WATCHDOG_STARTED: OnceLock<()> = OnceLock::new();
+        if WATCHDOG_STARTED.set(()).is_err() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("ui-watchdog".into())
+            .spawn(|| {
+                const STALL_MS: u64 = 2000;
+                // 已经报过/强拉过的那一次心跳值：同一停摆期间不再重复
+                let mut handled_beat = u64::MAX;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(1000));
+                    if !super::UI_EXPECT_FRAMES.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let now = super::monotonic_ms();
+                    let last = super::LAST_UI_FRAME_MS.load(Ordering::Relaxed);
+                    if last == 0 || now.saturating_sub(last) < STALL_MS || last == handled_beat {
+                        continue;
+                    }
+                    handled_beat = last;
+                    let stalled = now.saturating_sub(last);
+                    let msg = format!("UI 心跳超时（{stalled}ms 未出帧），强制触发重绘");
+                    eprintln!("[zcode-pet] {msg}");
+                    crate::services::log::warn(&msg);
+                    super::wake_ui();
+                    force_repaint();
+                }
+            });
+    }
 }
 
 #[cfg(windows)]
@@ -529,6 +582,8 @@ mod stub {
     }
     pub fn set_egui_context(_ctx: eframe::egui::Context) {}
     pub fn wake_ui() {}
+    pub fn force_repaint() {}
+    pub fn spawn_ui_watchdog() {}
     pub fn suspended_by_system() -> bool {
         false
     }
@@ -542,6 +597,22 @@ pub use stub::*;
 /// 取走「显示配置变化」标志（true = 自上次以来发生过 WM_DISPLAYCHANGE）。
 pub fn take_display_changed() -> bool {
     DISPLAY_CHANGED_FLAG.swap(false, Ordering::Relaxed)
+}
+
+/// 进程内单调毫秒时钟（心跳/看门狗共用；不用系统时间，防时钟回拨）。
+fn monotonic_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// 标记一次 UI 帧（完整帧或挂起心跳拍）完成，供 UI 心跳看门狗检测停摆。
+pub fn mark_ui_frame() {
+    LAST_UI_FRAME_MS.store(monotonic_ms(), Ordering::Relaxed);
+}
+
+/// 告知看门狗主循环当前是否应当持续出帧（挂起态 false → 看门狗不介入）。
+pub fn set_ui_expect_frames(expect: bool) {
+    UI_EXPECT_FRAMES.store(expect, Ordering::Relaxed);
 }
 
 /// 主循环建立后登记 egui 上下文（creator 闭包里调一次），此后任何线程可 wake_ui。

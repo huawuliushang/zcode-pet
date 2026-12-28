@@ -60,6 +60,11 @@ fn is_sticky_state(s: WorkState) -> bool {
 /// 回调）；② WTS/电源恢复消息漏收、或外部 ShowWindow 的 `WM_SHOWWINDOW` 唤醒没生效。
 /// 同时让挂起态的 `repaint_delay` 保持非 0，外部 `wake_ui` 的请求才能正常回调。
 const SUSPEND_HEARTBEAT_MS: u64 = 1000;
+/// 可见/正常态的重绘兜底间隔（ms）：每个 `logic()` 拍都排一次，只在 `ui()` 被跳过
+/// （eframe Windows 的 RedrawRequested 超 250ms 会降级成 LogicOnly，只调 logic 不调 ui）
+/// 时兜底续上帧链；正常帧由 `ui()` 末尾更短的 when 覆盖（eframe 取 min），不影响
+/// 30fps / idleFps 节奏。
+const LOGIC_FALLBACK_REPAINT_MS: u64 = 500;
 
 pub fn run() -> Result<(), String> {
     // 单实例：已有实例在跑 → 唤起它显示桌宠后退出（原 Electron second-instance 语义）
@@ -82,6 +87,10 @@ pub fn run() -> Result<(), String> {
         eprintln!("{m}");
         crate::services::log::warn(m);
     })?;
+    // 启动时刷新桌面启动器指针（升级换版本目录后快捷方式仍启动最新版），并同步已有启动器副本
+    if let Ok(exe) = std::env::current_exe() {
+        crate::services::shortcut::sync_on_startup(&user_data, &exe);
+    }
     let cfg = store.config().clone();
     let geo = platform::enumerate_displays();
     let st = store.state_snapshot().clone();
@@ -160,6 +169,8 @@ pub fn run() -> Result<(), String> {
     let show_requested = Arc::new(AtomicBool::new(false));
     let app = PetApp {
         store,
+        root_dir: root.clone(),
+        user_data: user_data.clone(),
         stage,
         assets,
         worker,
@@ -251,6 +262,8 @@ pub fn run() -> Result<(), String> {
             platform::spawn_show_listener(cc.egui_ctx.clone(), show_flag_for_listener);
             // 挂起降载的唤醒通道：托盘泵/桥线程/wndproc 都靠这个上下文点重绘
             platform::set_egui_context(cc.egui_ctx.clone());
+            // UI 心跳看门狗：主循环停摆超 2s 强制重绘并落 warn 日志（最后一道自愈）
+            platform::spawn_ui_watchdog();
             crate::trace::mark("GL 上下文+字体+Win32 补丁 就绪");
             Ok(Box::new(app))
         }),
@@ -375,6 +388,10 @@ impl TimestampMs for Instant {
 
 struct PetApp {
     store: ConfigStore,
+    /// 程序资源根目录（assets/config.default.jsonc 所在目录）
+    root_dir: PathBuf,
+    /// 用户数据目录（%APPDATA%/zcode-pet；config.jsonc/state.json/launcher 指针与启动器副本）
+    user_data: PathBuf,
     stage: Stage,
     worker: DecoderWorker,
     texture: Option<egui::TextureHandle>,
@@ -914,6 +931,8 @@ impl PetApp {
                 self.settings.lock().unwrap().set_status(&msg, StatusKind::Ok);
             }
             SettingsOp::ImportAnims => {
+                // 原生文件对话框是阻塞模态：暂停看门狗预期，避免把对话框停留误报成卡死
+                platform::set_ui_expect_frames(false);
                 let picked = rfd::FileDialog::new()
                     .set_title("导入动画（可多选 webm）")
                     .add_filter("动画素材", &["webm"])
@@ -954,6 +973,8 @@ impl PetApp {
                 self.settings.lock().unwrap().set_status(&msg, kind);
             }
             SettingsOp::ImportPack => {
+                // 原生文件对话框是阻塞模态：暂停看门狗预期，避免把对话框停留误报成卡死
+                platform::set_ui_expect_frames(false);
                 let picked = rfd::FileDialog::new()
                     .set_title("选择套件文件夹（其下的 webm 将整套导入并启用）")
                     .pick_folder();
@@ -1046,6 +1067,78 @@ impl PetApp {
                         .set_status(&format!("素材不存在：{anim}"), StatusKind::Err);
                 } else {
                     self.handle_act(format!("preview {anim}"), now);
+                }
+            }
+            SettingsOp::SetStartupWithZcode(enabled) => {
+                let mut patch = serde_json::Map::new();
+                patch.insert(
+                    "startup".into(),
+                    json!({ "withZcode": enabled }),
+                );
+                match self.store.save(&patch).cloned() {
+                    Some(cfg) => {
+                        self.apply_config(cfg.clone(), now);
+                        let mut st = self.settings.lock().unwrap();
+                        st.startup_with_zcode = cfg.startup.with_zcode;
+                        st.set_status(
+                            if enabled {
+                                "已开启随 ZCode 启动（下次 SessionStart 生效）"
+                            } else {
+                                "已关闭随 ZCode 启动（可改用桌面快捷方式启动）"
+                            },
+                            StatusKind::Ok,
+                        );
+                    }
+                    None => {
+                        let cur = self.store.config().startup.with_zcode;
+                        let mut st = self.settings.lock().unwrap();
+                        st.startup_with_zcode = cur;
+                        st.set_status("写入启动设置失败", StatusKind::Err);
+                    }
+                }
+            }
+            SettingsOp::CreateDesktopShortcut => {
+                let res = std::env::current_exe()
+                    .map_err(|e| format!("取当前程序路径失败：{e}"))
+                    .and_then(|exe| {
+                        crate::services::shortcut::create_desktop_shortcut(
+                            &self.user_data,
+                            &self.root_dir,
+                            &exe,
+                        )
+                    });
+                match res {
+                    Ok(lnk) => self.settings.lock().unwrap().set_status(
+                        &format!(
+                            "已创建桌面快捷方式：{}",
+                            lnk.file_name().and_then(|s| s.to_str()).unwrap_or(crate::services::shortcut::SHORTCUT_NAME)
+                        ),
+                        StatusKind::Ok,
+                    ),
+                    Err(e) => self
+                        .settings
+                        .lock()
+                        .unwrap()
+                        .set_status(&format!("创建桌面快捷方式失败：{e}"), StatusKind::Err),
+                }
+            }
+            SettingsOp::RemoveDesktopShortcut => {
+                match crate::services::shortcut::remove_desktop_shortcut() {
+                    Ok(true) => self
+                        .settings
+                        .lock()
+                        .unwrap()
+                        .set_status("已删除桌面快捷方式", StatusKind::Ok),
+                    Ok(false) => self
+                        .settings
+                        .lock()
+                        .unwrap()
+                        .set_status("桌面本来就没有快捷方式", StatusKind::None),
+                    Err(e) => self
+                        .settings
+                        .lock()
+                        .unwrap()
+                        .set_status(&format!("删除桌面快捷方式失败：{e}"), StatusKind::Err),
                 }
             }
             SettingsOp::SaveWindowPos(pos) => {
@@ -1527,6 +1620,24 @@ impl eframe::App for PetApp {
             crate::fonts::apply_fonts(ctx, &self.store.config().fonts);
             ctx.request_repaint();
         }
+        // 重绘兜底（2026-12-28 托盘右键卡死修复）：eframe 0.38 Windows 的
+        // check_redraw_requests 把 250ms 内等不到 RedrawRequested 的窗口降级成
+        // PassMode::LogicOnly——只调本函数、不调 ui()，并从两个重绘调度表里删掉窗口。
+        // 若下一帧排程只写在 ui() 末尾（以前就是这样），这次降级后没有任何定时唤醒，
+        // eframe 直接 ControlFlow::Wait 永久休眠（主线程被托盘模态菜单挡住 >250ms
+        // 就能触发）。这里每个 logic 拍都排一个长延时兜底：run_logic 开头的
+        // begin_pass_repaint_logic 已把 repaint_delay 重置，所以本请求必能发出
+        // RequestRepaint；正常完整帧随后由 ui() 末尾更短的 when 覆盖（eframe 取 min，
+        // 不吃掉 idleFps 降帧）；挂起态用 1s 对齐心跳，避免把隐藏功耗抬起来。
+        let window_visible = platform::window_visible() || !self.full_frame_done;
+        let settings_open = self.settings.lock().map(|s| s.open).unwrap_or(false);
+        let suspended = is_suspended(window_visible, platform::suspended_by_system(), settings_open);
+        platform::set_ui_expect_frames(!suspended);
+        ctx.request_repaint_after(Duration::from_millis(if suspended {
+            SUSPEND_HEARTBEAT_MS
+        } else {
+            LOGIC_FALLBACK_REPAINT_MS
+        }));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1589,6 +1700,10 @@ impl eframe::App for PetApp {
                 //   · 顺手重贴样式（外部/系统改动兜底；幂等，无变化不写回）。
                 platform::apply_window_styles();
                 ctx.request_repaint_after(Duration::from_millis(SUSPEND_HEARTBEAT_MS));
+                // 挂起心跳拍也算一次 UI 帧：看门狗据此区分「主循环活着在挂起」与
+                // 「主循环睡死」（挂起态 expect=false，看门狗不干预，只是留痕）。
+                platform::set_ui_expect_frames(false);
+                platform::mark_ui_frame();
                 return;
             }
             // 同帧被唤醒（典型：托盘「显示我」/ 外部 ShowWindow 已同步生效）→ 落进完整帧
@@ -1677,6 +1792,8 @@ impl eframe::App for PetApp {
             .unwrap_or(Duration::from_millis(33))
             .min(Duration::from_millis(500));
         ctx.request_repaint_after(when);
+        platform::set_ui_expect_frames(true);
+        platform::mark_ui_frame();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -102,6 +102,20 @@ pub struct TokenSpeedConfig {
 /// 渲染性能段：动画素材本身 30fps，但纯空闲循环（没搬砖/没气泡/没交互）没必要满速画——
 /// eframe/glow 每帧固定开销随帧率线性（见 RUST-REWRITE.md §5 CPU 注记），空闲降到
 /// 24fps 省约 20% 渲染开销，肉眼基本无感。搬砖/交互/气泡/菜单时始终回满 30fps。
+/// 启动方式段：目前只有「随 ZCode 启动」一个持久化开关。
+/// 桌面快捷方式不在这里——桌面上 .lnk 是否存在才是唯一真相，不落配置避免两处状态打架。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StartupConfig {
+    #[serde(rename = "withZcode")]
+    pub with_zcode: bool,
+}
+
+impl Default for StartupConfig {
+    fn default() -> Self {
+        Self { with_zcode: true }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PerformanceConfig {
     /// 空闲状态目标帧率（10-60；30 = 不降帧；上限 60 防手滑写出 6000）
@@ -161,6 +175,8 @@ pub struct PetConfig {
     pub token_speed: TokenSpeedConfig,
     /// 渲染性能（空闲降帧）
     pub performance: PerformanceConfig,
+    /// 启动方式（随 ZCode 启动开关）
+    pub startup: StartupConfig,
     /// 字体：宠物窗与设置页分开设置
     pub fonts: FontsConfig,
 }
@@ -357,6 +373,12 @@ fn is_token_speed_field(v: &Value) -> bool {
     v.as_object().is_some_and(|o| o.get("enabled").is_some_and(|e| e.is_boolean()))
 }
 
+fn is_startup_field(v: &Value) -> bool {
+    v.as_object()
+        .and_then(|o| o.get("withZcode"))
+        .is_some_and(|b| b.is_boolean())
+}
+
 fn is_performance_field(v: &Value) -> bool {
     v.as_object()
         .and_then(|o| o.get("idleFps"))
@@ -392,13 +414,14 @@ pub fn config_field_valid(key: &str, value: &Value) -> bool {
         "assetPack" => value.is_string(),
         "tokenSpeed" => is_token_speed_field(value),
         "performance" => is_performance_field(value),
+        "startup" => is_startup_field(value),
         "fonts" => is_fonts_field(value),
         _ => false, // 未知顶层字段一律不认（也不透传进成品）
     }
 }
 
 /// 已知的顶层字段清单（合并与保存透传都按这份走）。
-pub const CONFIG_KEYS: [&str; 10] = [
+pub const CONFIG_KEYS: [&str; 11] = [
     "pet",
     "physics",
     "animationWeights",
@@ -408,6 +431,7 @@ pub const CONFIG_KEYS: [&str; 10] = [
     "assetPack",
     "tokenSpeed",
     "performance",
+    "startup",
     "fonts",
 ];
 
@@ -515,6 +539,14 @@ pub fn merge_config(base: &PetConfig, overlay: Option<&Map<String, Value>>, mut 
                         continue;
                     }
                 warn("配置 performance 段非法，已取默认值");
+            }
+            "startup" => {
+                if config_field_valid("startup", raw)
+                    && let Some(v) = section_value::<StartupConfig>(raw) {
+                        out.startup = v;
+                        continue;
+                    }
+                warn("配置 startup 段非法，已取默认值");
             }
             "fonts" => {
                 if config_field_valid("fonts", raw)
@@ -632,6 +664,7 @@ mod tests {
         assert_eq!(cfg.animations.events.result, "look");
         assert_eq!(cfg.work_status_texts.done[0], "搞定！");
         assert_eq!(cfg.asset_pack, ""); // 5.4：默认不启用套件（散装目录仍生效）
+        assert!(cfg.startup.with_zcode); // 默认随 ZCode 启动（保持原有行为）
     }
 
     // ---------- 合并语义 ----------
@@ -802,6 +835,33 @@ mod tests {
         let out2 = merge_config(&base, Some(&bad), |_| warned += 1);
         assert_eq!(out2.fonts, FontsConfig::default());
         assert_eq!(warned, 1);
+    }
+
+    #[test]
+    fn startup_默认随zcode启动_整段替换_非法回落() {
+        let base = load_defaults();
+        assert!(base.startup.with_zcode);
+        let overlay = obj(&serde_json::json!({"startup": {"withZcode": false}}));
+        let out = merge_config(&base, Some(&overlay), |_| {});
+        assert!(!out.startup.with_zcode);
+        assert!(config_field_valid("startup", &serde_json::json!({"withZcode": true})));
+        assert!(!config_field_valid("startup", &serde_json::json!({"withZcode": "false"})));
+        assert!(!config_field_valid("startup", &serde_json::json!({})));
+        let mut warned = 0;
+        let overlay2 = obj(&serde_json::json!({"startup": {"withZcode": 0}}));
+        let out2 = merge_config(&base, Some(&overlay2), |_| warned += 1);
+        assert!(out2.startup.with_zcode);
+        assert_eq!(warned, 1);
+    }
+
+    #[test]
+    fn build_user_config_保留未提交的_startup_段() {
+        let existing = obj(&serde_json::json!({"startup": {"withZcode": false}}));
+        let patch = obj(&serde_json::json!({"zcodeExe": ""}));
+        let out = build_user_config(Some(&patch), Some(&existing)).expect("应成功");
+        assert_eq!(out.get("startup").unwrap()["withZcode"], false);
+        let bad = obj(&serde_json::json!({"startup": {"withZcode": 1}}));
+        assert!(build_user_config(Some(&bad), None).is_none());
     }
 
     // ---------- 设置页保存（白名单重建 + 透传保留） ----------

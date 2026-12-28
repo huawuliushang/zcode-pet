@@ -1020,6 +1020,51 @@ cache 0.3.2 并重启桌宠。
 脚本一致；install --dry-run 输出键序保持；clean-cache --dry-run 正常；perf 实采
 桌宠数据成功。
 
+## 托盘右键卡死修复（2026-12-28，P0+P1）
+
+真机反馈：右下角托盘图标右键菜单有几率让桌宠卡死不动。定位到两条叠加原因：
+
+1. **托盘右键模态循环占住 UI 线程**：`tray-icon` 0.29.0 的 Windows 实现把
+   `TrackPopupMenu` 同步放在托盘隐藏窗口的窗口过程里（`WM_RBUTTONUP` → `show_tray_menu`），
+   托盘窗建在 winit/eframe 主线程上 → 菜单打开期间整个主循环停住（上游 tray-icon#358、
+   winit#1484 同款；winit 源码注释也承认 system menu 模态循环会冻住事件循环）。
+2. **eframe 0.38 Windows overdue LogicOnly 会睡死主循环**：`check_redraw_requests`
+   在 `window.request_redraw()` 后 250ms 内等不到 `RedrawRequested`
+   （`MISSED_REDRAW_TIMEOUT`）就降级成 `PassMode::LogicOnly`（只调 `App::logic`、不调
+   `ui`），并把窗口从 `windows_next_repaint_times` / `windows_redraw_deadlines` 两个调度表
+   删掉。我们原来所有排帧都只写在 `PetApp::ui()` 末尾（`request_repaint_after`）和挂起分支
+   的 1s 心跳里，`logic()` 从不请求重绘 → 一旦被降级成 LogicOnly，就没有任何定时唤醒，
+   eframe 直接 `ControlFlow::Wait` 永久休眠（托盘右键消息是 posted message，优先级高于
+   WM_PAINT；若右键刚好落在「已 request_redraw、WM_PAINT 还没派发」的窗口期，菜单模态
+   循环挡住超过 250ms 后关菜单，正好踩中）。主线程没死但不再出帧：宠物定格最后一帧、
+   解码 worker 满环阻塞，直到某个外部事件（鼠标扫过宠物 / hook / 托盘点击）再碰巧触发
+   `request_repaint` 才醒——所以表现为「有几率卡死」。
+
+修法：
+
+- **P0 排帧兜底**：`PetApp::logic()` 每拍都调一次 `ctx.request_repaint_after`
+  （可见/正常 500ms，隐藏/系统挂起 1000ms 对齐心跳；`run_logic` 开头
+  `begin_pass_repaint_logic` 已重置 `repaint_delay`，所以兜底请求必能发出
+  `RequestRepaint`）。正常完整帧由 `ui()` 末尾更短的 `when` 覆盖（eframe 取 min），
+  30fps / idleFps / 隐藏 0% CPU 口径不变；即使被降级成 LogicOnly，最多 0.5s 自动续上帧链。
+- **P0 看门狗**：新增 `platform::spawn_ui_watchdog`（`ui-watchdog` 线程）：`ui()`/挂起拍
+  更新 `LAST_UI_FRAME_MS` 心跳，`logic()` 维护 `UI_EXPECT_FRAMES`（挂起态 false）；
+  超过 2s 未出帧时写一条 warn 日志（同一次停摆只报一次）+ `wake_ui()` +
+  `InvalidateRect(hwnd)` 强制触发 WM_PAINT→RedrawRequested→完整帧（绕开 egui 排程门控）。
+  设置页的 `rfd` 原生文件对话框是阻塞模态，打开前先 `set_ui_expect_frames(false)` 防误报。
+- **P1 托盘线程化**：tray-icon/muda 对象（`TrayIcon`/`Menu`/`MenuItem`/`Submenu`，都是
+  `Rc<RefCell>` 非 Send）整体搬进独立 `tray-owner` 线程：该线程建托盘（隐藏窗自带线程
+  消息队列）后自跑 `GetMessageW`/`TranslateMessage`/`DispatchMessageW` 消息泵；右键
+  `TrackPopupMenu` 阻塞也只阻塞托盘线程，主循环照常 30fps（菜单开着宠物也继续动）。
+  主线程的 `Tray` 退化成代理：`SetVisibleState` / `RefreshPlayMenu` /
+  `SetZcodeEnabled` 经 mpsc + `PostThreadMessageW(WM_APP+42)` 唤醒托盘线程执行；菜单/托盘
+  事件仍由原两条阻塞泵线程收 muda/tray-icon 全局 channel → 本地队列 + `wake_ui()`，
+  `app::handle_tray_event` 逻辑不变。
+
+验证：`cargo xtask verify` 全绿；真机验证托盘右键菜单打开期间主线程 CPU 仍 ~30%（旧版
+会掉到 ~0）、关闭菜单后无卡死；主线程人为挂起 >500ms 模拟 overdue 降级后 500ms 内自愈；
+隐藏态心跳仍 1s、CPU 0%。
+
 ## 8. 参考资料
 
 - egui 透明窗问题：emilk/egui#4451（glow 透明黑窗）、#4458（always_on_top 显示异常）

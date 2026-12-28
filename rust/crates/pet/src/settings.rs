@@ -9,9 +9,10 @@
 //! [`crate::app`] 里的 `process_settings_ops` 排水执行——单进程下不需要 IPC，但保留
 //! 「UI → 操作队列 → 主逻辑」这条单向流，避免在 deferred 回调里碰不可 Send 的 App 状态。
 //!
-//! 6 分区（原 6 分区 + 字体；原「ZCode」分区已按用户要求隐藏，仅 `ZCODE_PET_SETTINGS_PANE=zcode`
-//! 自检可达）：尺寸与位置 / 动画与形象 / 拖拽抛掷手感 / 空闲动作权重 /
-//! 状态文案（7 档草稿 + 句数徽标 + 空档预警）/ 字体（宠物与设置页分开选）。校验统一走 `core::config`
+//! 7 分区（原「ZCode」分区已按用户要求隐藏，仅 `ZCODE_PET_SETTINGS_PANE=zcode` 自检可达）：
+//! 尺寸与位置 / 动画与形象 / 拖拽抛掷手感 / 空闲动作权重 / 状态文案（7 档草稿 + 句数徽标 +
+//! 空档预警）/ 启动方式（随 ZCode 启动开关 + 桌面快捷方式）/ 字体（宠物与设置页分开选）。
+//! 校验统一走 `core::config`
 //! （`build_user_config`），本文件只负责把表单值组装成与配置结构一致的 patch——非法值
 //! （NaN/null）原样送进去让主逻辑整体拒绝，绝不落半份配置。
 //!
@@ -115,6 +116,8 @@ pub enum SettingsPane {
     Physics,
     Weights,
     Texts,
+    /// 启动方式：随 ZCode 启动（持久化配置）+ 桌面快捷方式（磁盘 .lnk 为真相）两个独立开关。
+    Startup,
     /// 已隐藏（不进 `ALL` / 左侧导航）：原「主程序路径」配置页，程序瘦身后不再需要 UI 入口。
     /// 保留枚举与绘制代码，仅 `ZCODE_PET_SETTINGS_PANE=zcode` 截图自检可达；`zcodeExe` 仍可手改 config.jsonc。
     ZCode,
@@ -123,12 +126,13 @@ pub enum SettingsPane {
 
 impl SettingsPane {
     /// 左侧导航实际展示的分区（ZCode 已隐藏）。
-    pub const ALL: [SettingsPane; 6] = [
+    pub const ALL: [SettingsPane; 7] = [
         Self::Appearance,
         Self::Assets,
         Self::Physics,
         Self::Weights,
         Self::Texts,
+        Self::Startup,
         Self::Fonts,
     ];
 
@@ -140,6 +144,7 @@ impl SettingsPane {
             Self::Physics => "physics",
             Self::Weights => "weights",
             Self::Texts => "texts",
+            Self::Startup => "startup",
             Self::ZCode => "zcode",
             Self::Fonts => "fonts",
         }
@@ -152,6 +157,7 @@ impl SettingsPane {
             Self::Physics => "抛掷手感",
             Self::Weights => "空闲动作权重",
             Self::Texts => "状态文案",
+            Self::Startup => "启动方式",
             Self::ZCode => "ZCode",
             Self::Fonts => "字体",
         }
@@ -164,6 +170,8 @@ impl SettingsPane {
             Self::Physics => "🎯",
             Self::Weights => "🎲",
             Self::Texts => "💬",
+            // 🚀（U+1F680，Emoji 1.0）在 egui 自带 NotoEmoji 子集内有字形
+            Self::Startup => "🚀",
             // 🧩（U+1F9E9，Emoji 11）不在 egui 自带 emoji 字体子集里，用 🔌 替代（字形有覆盖）
             Self::ZCode => "🔌",
             // 🔤（U+1F524）在 NotoEmoji 子集内有字形
@@ -178,6 +186,7 @@ impl SettingsPane {
             "physics" => Some(Self::Physics),
             "weights" => Some(Self::Weights),
             "texts" => Some(Self::Texts),
+            "startup" => Some(Self::Startup),
             "zcode" => Some(Self::ZCode),
             "fonts" => Some(Self::Fonts),
             _ => None,
@@ -234,6 +243,12 @@ pub enum SettingsOp {
     Preview {
         anim: String,
     },
+    /// 启动方式：立即写 startup.withZcode 到用户配置（不经底部保存）。
+    SetStartupWithZcode(bool),
+    /// 启动方式：在桌面创建/重建「ZCode 桌宠」快捷方式。
+    CreateDesktopShortcut,
+    /// 启动方式：删除桌面快捷方式。
+    RemoveDesktopShortcut,
     /// 关闭设置窗时记录外框左上角（屏幕 DIP），由主循环写进 state.json。
     SaveWindowPos(Position),
 }
@@ -260,7 +275,7 @@ impl SettingsShot {
     }
 }
 
-/// `ZCODE_PET_SETTINGS_PANE=<appearance|assets|physics|weights|texts|zcode>`：打开即切到该分区。
+/// `ZCODE_PET_SETTINGS_PANE=<appearance|assets|physics|weights|texts|startup|zcode>`：打开即切到该分区。
 pub fn shot_pane_from_env() -> Option<SettingsPane> {
     std::env::var("ZCODE_PET_SETTINGS_PANE")
         .ok()
@@ -332,6 +347,8 @@ pub struct SettingsWindow {
     pub open: bool,
     pub pane: SettingsPane,
     pub draft: SettingsDraft,
+    /// 启动方式：随 ZCode 启动开关（立即生效，不在表单草稿里，避免与底部保存互相覆盖）
+    pub startup_with_zcode: bool,
     pub status: String,
     pub status_kind: StatusKind,
     pub dirty: bool,
@@ -362,6 +379,7 @@ impl SettingsWindow {
             open: false,
             pane: SettingsPane::Appearance,
             draft: SettingsDraft::default(),
+            startup_with_zcode: true,
             status: String::new(),
             status_kind: StatusKind::None,
             dirty: false,
@@ -423,6 +441,7 @@ impl SettingsWindow {
         d.zcode_exe = cfg.zcode_exe.clone();
         d.font_pet = cfg.fonts.pet.clone();
         d.font_settings = cfg.fonts.settings.clone();
+        self.startup_with_zcode = cfg.startup.with_zcode;
         self.dirty = false;
         self.just_refilled = true;
         self.has_user_file = Path::new(&self.user_file).exists();
@@ -889,6 +908,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut SettingsWindow) {
                     SettingsPane::Physics => draw_physics(ui, state, allow_dirty),
                     SettingsPane::Weights => draw_weights(ui, state, allow_dirty),
                     SettingsPane::Texts => draw_texts(ui, state, allow_dirty),
+                    SettingsPane::Startup => draw_startup(ui, state),
                     SettingsPane::ZCode => draw_zcode(ui, state, allow_dirty),
                     SettingsPane::Fonts => draw_fonts(ui, state, allow_dirty),
                 });
@@ -1378,7 +1398,71 @@ fn draw_texts(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: bool) 
     });
 }
 
-// ---- 分区 6：ZCode ----
+// ---- 分区 6：启动方式（立即生效，不经底部保存） ----
+
+fn draw_startup(ui: &mut egui::Ui, state: &mut SettingsWindow) {
+    section(ui, |ui| {
+        heading(ui, "🚀 启动方式");
+        hint(ui, "两种启动方式互不冲突，可以同时开启；本区操作立即生效，不经底部「保存」。");
+        ui.add_space(8.0);
+
+        let mut with_zcode = state.startup_with_zcode;
+        if ui
+            .checkbox(&mut with_zcode, RichText::new("随 ZCode 启动").size(13.0).strong())
+            .changed()
+        {
+            state.startup_with_zcode = with_zcode;
+            state.ops.push(SettingsOp::SetStartupWithZcode(with_zcode));
+        }
+        hint(
+            ui,
+            "ZCode 打开新会话时自动拉起桌宠（由 ZCode 拉起时跟随 ZCode 退出）。关闭后请用桌面图标或手动启动；ZCode 的事件仍会发给已经运行的桌宠。",
+        );
+
+        ui.add_space(10.0);
+        divider(ui);
+        ui.add_space(8.0);
+
+        // 快捷方式状态以磁盘上 .lnk 是否存在为准：用户手动删掉后这里自动变回未勾选，再勾选即重建
+        let exists = crate::services::shortcut::shortcut_exists();
+        let mut want_shortcut = exists;
+        if ui
+            .checkbox(&mut want_shortcut, RichText::new("桌面快捷方式").size(13.0).strong())
+            .changed()
+        {
+            if want_shortcut {
+                state.ops.push(SettingsOp::CreateDesktopShortcut);
+            } else {
+                state.ops.push(SettingsOp::RemoveDesktopShortcut);
+            }
+        }
+        hint(
+            ui,
+            "在桌面生成「ZCode 桌宠」图标，双击直接启动桌宠（不需要先打开 ZCode，独立常驻）。取消勾选即删除；若图标被手动删除，重新勾选即可再次生成。",
+        );
+        ui.add_space(6.0);
+        let status = if exists {
+            "当前：桌面已有「ZCode 桌宠」快捷方式"
+        } else {
+            "当前：桌面未创建快捷方式"
+        };
+        ui.label(RichText::new(status).size(11.5).color(COLOR_DIM));
+    });
+    ui.add_space(10.0);
+    section(ui, |ui| {
+        heading(ui, "说明");
+        ui.label(
+            RichText::new(
+                "两者同时开启：ZCode 拉起的桌宠跟随 ZCode 退出，桌面图标启动的桌宠独立常驻。\
+                 重复启动不会出现两只桌宠，只会唤起已经在运行的那只。",
+            )
+            .size(12.0)
+            .color(COLOR_DIM),
+        );
+    });
+}
+
+// ---- 分区 7：ZCode ----
 
 fn draw_zcode(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: bool) {
     section(ui, |ui| {
@@ -1772,7 +1856,7 @@ mod tests {
 
     #[test]
     fn 分区_id_与_shot_环境值互逆() {
-        assert_eq!(SettingsPane::ALL.len(), 6, "左侧导航 6 个分区（ZCode 页已隐藏）");
+        assert_eq!(SettingsPane::ALL.len(), 7, "左侧导航 7 个分区（ZCode 页已隐藏）");
         assert!(!SettingsPane::ALL.contains(&SettingsPane::ZCode), "ZCode 页不进导航");
         assert_eq!(
             SettingsPane::from_id("zcode"),

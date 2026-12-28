@@ -14,3 +14,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "zcode-pet-hook"
 path = "src/main.rs"
+
+# 桌面快捷方式的稳定启动器：极小 GUI 子系统 exe，解析最新桌宠路径并独立拉起。
+[[bin]]
+name = "zcode-pet-launcher"
+path = "src/bin/launcher.rs"

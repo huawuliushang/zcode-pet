@@ -10,8 +10,19 @@
 //! 翻译成 [`TrayEvent`] 进本模块队列并 [`crate::platform::wake_ui`]；[`poll_events`]
 //! （app 每帧调）只排空本地队列。旧实现是每帧 try_recv 全局 channel——挂起降载后
 //! 主循环不再按 33ms 醒，托盘点击必须由泵线程主动唤醒，否则「隐藏我」之后托盘就死了。
+//!
+//! 线程模型（2026-12-28 改）：tray-icon / muda 的对象（`TrayIcon`/`Menu`/`MenuItem`/
+//! `Submenu`）都是 `Rc<RefCell>` 非 Send，而且 Windows 右键菜单在托盘隐藏窗的窗口过程里
+//! 同步调 `TrackPopupMenu`（模态消息循环）——放在 winit/eframe 的 UI 线程上时，菜单
+//! 打开期间主循环整个被占住（tray-icon#358 / winit#1484），且超过 eframe 的 250ms
+//! overdue 阈值会降级成 LogicOnly 把主循环睡死。现在整套托盘对象活在独立
+//! `tray-owner` 线程 + 自己的 Win32 消息泵里：右键菜单只在托盘线程阻塞，主线程照常
+//! 30fps 渲染；主线程的 [`Tray`] 只是发 [`TrayCommand`] 的代理（可见态文案/动作子菜单/
+//! 打开 ZCode 禁用态都经 mpsc + `PostThreadMessageW` 回到托盘线程执行）。
+//!
 //! 图标：优先用 `assets/logo-glm.png` 解码（256×256 RGBA），缺失/解码失败回落占位圆点。
 
+use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -43,7 +54,8 @@ pub enum TrayEvent {
     Quit,
 }
 
-pub struct Tray {
+/// 托盘线程私有的菜单对象集合（tray-icon/muda 是 `Rc<RefCell>`，只能在创建线程访问）。
+struct TrayInner {
     _icon: TrayIcon,
     toggle_item: MenuItem,
     play_submenu: Submenu,
@@ -54,9 +66,9 @@ pub struct Tray {
     visible: bool,
 }
 
-impl Tray {
-    /// 构建托盘。失败（极少）返回 None，app 照常无托盘运行。
-    pub fn new(menu_actions: &[MergedAction], zcode_found: bool, icon: Icon) -> Option<Self> {
+impl TrayInner {
+    /// 在托盘线程上构建托盘。失败（极少）返回 None，app 照常无托盘运行。
+    fn new(menu_actions: &[MergedAction], zcode_found: bool, icon: Icon) -> Option<Self> {
         let toggle_item = MenuItem::with_id(ID_TOGGLE, "隐藏我", true, None);
         let reset_item = MenuItem::with_id(ID_RESET_POSITION, "回到初始位置", true, None);
         let play_submenu = Submenu::new("换个动作", true);
@@ -101,12 +113,19 @@ impl Tray {
             visible: true,
         };
         tray.refresh_play_menu(menu_actions);
-        ensure_pumps();
         Some(tray)
     }
 
+    fn apply(&mut self, cmd: TrayCommand) {
+        match cmd {
+            TrayCommand::SetVisibleState(visible) => self.set_visible_state(visible),
+            TrayCommand::RefreshPlayMenu(actions) => self.refresh_play_menu(&actions),
+            TrayCommand::SetZcodeEnabled(enabled) => self.open_zcode_item.set_enabled(enabled),
+        }
+    }
+
     /// 重建「换个动作」子菜单（用户素材增删/套件切换后）。
-    pub fn refresh_play_menu(&mut self, actions: &[MergedAction]) {
+    fn refresh_play_menu(&mut self, actions: &[MergedAction]) {
         for item in self.play_items.drain(..) {
             let _ = self.play_submenu.remove(&item);
         }
@@ -128,10 +147,77 @@ impl Tray {
     }
 
     /// 更新可见态文案（「隐藏我」↔「显示我」）。
-    pub fn set_visible_state(&mut self, visible: bool) {
+    fn set_visible_state(&mut self, visible: bool) {
         self.visible = visible;
         self.toggle_item
             .set_text(if visible { "隐藏我" } else { "显示我" });
+    }
+}
+
+/// 主线程发给托盘线程的变更命令（托盘对象非 Send，只能在托盘线程上执行）。
+enum TrayCommand {
+    SetVisibleState(bool),
+    RefreshPlayMenu(Vec<MergedAction>),
+    SetZcodeEnabled(bool),
+}
+
+/// 托盘线程自定义唤醒消息（PostThreadMessageW，wm 可为任意 WM_APP 区值）。
+const WM_TRAY_COMMAND: u32 = 0x8000 + 42;
+
+/// 主线程持有的托盘代理句柄：不触碰任何 tray-icon/muda 对象，只发命令。
+pub struct Tray {
+    cmd_tx: Sender<TrayCommand>,
+    thread_id: u32,
+    /// 主线程侧缓存的可见态（供 visible_state() 查询，不参与托盘线程决策）
+    visible: bool,
+}
+
+impl Tray {
+    /// 构建托盘（同步等托盘线程建好，失败返 None）。所有 tray-icon/muda 对象都在
+    /// `tray-owner` 线程创建并常驻，右键菜单的 TrackPopupMenu 只阻塞那个线程。
+    pub fn new(menu_actions: &[MergedAction], zcode_found: bool, icon: Icon) -> Option<Self> {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<TrayCommand>();
+        let (init_tx, init_rx) = std::sync::mpsc::channel::<Option<u32>>();
+        let actions = menu_actions.to_vec();
+        let spawned = std::thread::Builder::new()
+            .name("tray-owner".into())
+            .spawn(move || tray_owner_main(actions, zcode_found, icon, cmd_rx, init_tx))
+            .is_ok();
+        if !spawned {
+            return None;
+        }
+        let thread_id = init_rx.recv().ok()??;
+        ensure_pumps();
+        Some(Self {
+            cmd_tx,
+            thread_id,
+            visible: true,
+        })
+    }
+
+    fn send(&self, cmd: TrayCommand) {
+        if self.cmd_tx.send(cmd).is_ok() {
+            // 唤醒托盘线程的 GetMessage 泵（建托盘隐藏窗时该线程消息队列已存在）
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                    self.thread_id,
+                    WM_TRAY_COMMAND,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(0),
+                );
+            }
+        }
+    }
+
+    /// 重建「换个动作」子菜单（用户素材增删/套件切换后）。
+    pub fn refresh_play_menu(&mut self, actions: &[MergedAction]) {
+        self.send(TrayCommand::RefreshPlayMenu(actions.to_vec()));
+    }
+
+    /// 更新可见态文案（「隐藏我」↔「显示我」）。
+    pub fn set_visible_state(&mut self, visible: bool) {
+        self.visible = visible;
+        self.send(TrayCommand::SetVisibleState(visible));
     }
 
     #[allow(dead_code)]
@@ -141,7 +227,46 @@ impl Tray {
 
     #[allow(dead_code)]
     pub fn set_zcode_enabled(&mut self, enabled: bool) {
-        self.open_zcode_item.set_enabled(enabled);
+        self.send(TrayCommand::SetZcodeEnabled(enabled));
+    }
+}
+
+/// 托盘线程主循环：建托盘（隐藏窗自带本线程消息队列）→ 自跑 Win32 消息泵。
+/// 菜单/托盘消息都在这里被 DispatchMessage 分发给 tray-icon/muda；右键的
+/// TrackPopupMenu 阻塞也只阻塞本线程，不影响 eframe 主循环。
+fn tray_owner_main(
+    menu_actions: Vec<MergedAction>,
+    zcode_found: bool,
+    icon: Icon,
+    cmd_rx: std::sync::mpsc::Receiver<TrayCommand>,
+    init_tx: std::sync::mpsc::Sender<Option<u32>>,
+) {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+    };
+    let Some(mut inner) = TrayInner::new(&menu_actions, zcode_found, icon) else {
+        let _ = init_tx.send(None);
+        return;
+    };
+    let thread_id = unsafe { GetCurrentThreadId() };
+    let _ = init_tx.send(Some(thread_id));
+    let mut msg = MSG::default();
+    loop {
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            inner.apply(cmd);
+        }
+        let r = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if r.0 <= 0 {
+            break; // 0 = WM_QUIT；-1 = GetMessage 错误
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            inner.apply(cmd);
+        }
     }
 }
 

@@ -22,11 +22,15 @@ ZCode ──7 事件 hook──▶ zcode-pet-hook.exe（~4ms/次，stdout 恒空
 - **性能**（4K@200%）：插件 ≈30MB、内存 ≈77MB、搬砖 ≈30% 单核、空闲自动降 24fps，
   **托盘隐藏 / 锁屏 / 熄屏整体暂停 ≈0%**。数字口径与优化过程见 [RUST-REWRITE.md](RUST-REWRITE.md)。
 - **生命周期**：插件拉起的实例绑定 ZCode（退出后最多 6 秒跟随退出、重启自动改绑）；
-  手动启动是独立常驻。单实例，二启只会唤起已有窗口。
+  手动启动（含桌面快捷方式）是独立常驻。单实例，二启只会唤起已有窗口。
+- **启动方式**（设置页「启动方式」分区，立即生效）：`startup.withZcode` 控制是否随 ZCode
+  自动启动（默认开）；桌面快捷方式可独立勾选生成/删除，删除后可再勾选重新生成。快捷方式
+  指向 `<userData>/bin/zcode-pet-launcher.exe`（稳定副本），升级换版本缓存目录后仍启动最新版。
 
 ```
 rust/crates/core/   纯逻辑：物理 / 状态机 / 配置 / 缓存比较（测试与源码同目录）
 rust/crates/hook/   极小 hook bin：stdin JSON → POST /event；SessionStart 失败时拉起桌宠
+                    + zcode-pet-launcher.exe（桌面快捷方式的稳定启动器）
 rust/crates/pet/    主程序 zcode-pet
 rust/crates/xtask/  开发/打包编排：cargo xtask <子命令>（必须在 rust/ 目录下跑）
 plugin/             ZCode 插件源码        assets/  默认配置 + webm + 随包 ffmpeg + logo
@@ -90,8 +94,11 @@ cargo xtask port-glm <解压路径>   # 仓库根 / builds/<版本> / assets 任
   `%APPDATA%/zcode-pet/config.jsonc`——写了的字段**整段替换**默认，支持 `//` 注释，
   托盘「重载配置」生效。
 - 宠物位置与设置窗位置存 `<userData>/state.json`，重启回原地；设置里可关「记住位置」。
-- 托盘右键「设置…」打开设置窗（尺寸与位置 / 动画与形象 / 抛掷手感 / 空闲动作权重 / 状态文案 / 字体），
-  保存即生效；「恢复默认」删用户层文件。
+- 托盘右键「设置…」打开设置窗（尺寸与位置 / 动画与形象 / 抛掷手感 / 空闲动作权重 / 状态文案 /
+  启动方式 / 字体），保存即生效（启动方式、动画与形象为立即生效）；「恢复默认」删用户层文件。
+- 启动方式：`startup.withZcode`（默认 `true`）控制 ZCode 新会话是否自动拉起桌宠；桌面上
+  `ZCode 桌宠.lnk` 是否存在就是「桌面快捷方式」开关的真相（不落配置），手动删掉后再勾选会
+  重新生成。桌面图标启动的桌宠独立常驻，不随 ZCode 退出。
 - 字体两个槽位（`fonts.pet` / `fonts.settings`）：`builtin`（内嵌软糖体，默认）/
   `system-default` / `system:<显示名>`，缺字自动回落内置。
 
@@ -131,7 +138,7 @@ pets/<套件名>-animation/   人物套件：整套素材，「当前形象」�
 
 ```bash
 cargo xtask verify        # 素材校验 + cargo test --workspace + cargo clippy -D warnings
-cargo xtask build         # release 构建 → target/release/{zcode-pet,zcode-pet-hook}.exe
+cargo xtask build         # release 构建 → target/release/{zcode-pet,zcode-pet-hook,zcode-pet-launcher}.exe
 cargo xtask build-plugin  # 构建 + 组装插件发行目录
 cargo xtask perf          # CPU/内存采样（配 ZCODE_PET_TRACE=1 输出分段 trace.log）
 ```
@@ -144,7 +151,7 @@ ZCODE_PET_SHOT=./shot.png ZCODE_PET_SHOT_EVENT=PermissionRequest rust/target/rel
 ZCODE_PET_SETTINGS_SHOT=./settings.png rust/target/release/zcode-pet.exe                   # 设置窗
 ```
 
-环境变量：`ZCODE_PET_ROOT`（仓库根）、`ZCODE_PET_USER_DATA`（隔离用户目录）、`ZCODE_PET_FFMPEG`、
+环境变量：`ZCODE_PET_ROOT`（仓库根）、`ZCODE_PET_USER_DATA`（隔离用户目录，hook 读 `startup.withZcode` 与写启动器指针时也认）、`ZCODE_PET_FFMPEG`、
 `ZCODE_PET_DECODER=ffmpeg`（强制回落管道）、`ZCODE_PET_LOG=0`、`ZCODE_PET_DISABLE_AUTOSTART=1`、
 `ZCODE_PET_TRACE=1`、`ZCODE_PET_RENDERER=wgpu`（实验性，CPU 减半但内存 +270MB，
 需 `cargo xtask build --features wgpu`）。功能差距清单见 [ROADMAP.md](ROADMAP.md)。

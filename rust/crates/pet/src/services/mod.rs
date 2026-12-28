@@ -5,5 +5,6 @@ pub mod bridge;
 pub mod config_store;
 pub mod log;
 pub mod plugin_cache;
+pub mod shortcut;
 pub mod usage;
 pub mod user_assets;

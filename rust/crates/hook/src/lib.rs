@@ -17,7 +17,9 @@
 pub mod event;
 pub mod hooklog;
 pub mod launch;
+pub mod launcher;
 pub mod net;
+pub mod startup;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -64,12 +66,24 @@ pub fn run() {
     // 只有新会话才自动拉起：用户在托盘主动退出后，不会被下一次工具调用弹回来。
     // SessionStart 是低频事件，分支展开只为留取证痕迹。
     if event == "SessionStart" {
+        let root = plugin_root();
+        let user_data = startup::user_data_dir();
+        // 每次 SessionStart 都刷新桌面启动器指针（即使不走自启）：关掉 withZcode 的用户靠
+        // 桌面图标启动，插件升级换版本目录后，指针也要跟着指到新版本。
+        if let Some(dir) = root.as_deref() {
+            let exe = dir.join("zcode-pet.exe");
+            if launch::is_usable_pet_exe(&exe) {
+                let _ = startup::write_pointer_if_changed(&user_data, &exe);
+            }
+        }
         if delivered {
             hooklog::record("session-start: 桌宠已在运行，仅转发事件");
         } else if autostart_disabled() {
             hooklog::record("session-start: ZCODE_PET_DISABLE_AUTOSTART=1，跳过自启");
+        } else if !startup::read_with_zcode(&user_data) {
+            hooklog::record("session-start: 配置 startup.withZcode=false，跳过自启");
         } else {
-            match launch::launch_pet(plugin_root().as_deref()) {
+            match launch::launch_pet(root.as_deref()) {
                 launch::LaunchOutcome::Launched { exe, pid } => {
                     hooklog::record(&format!("launch: {} pid={pid}", exe.display()));
                 }
