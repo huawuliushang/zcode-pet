@@ -12,3 +12,9 @@ shot*.png
 
 # 日志
 *.log
+
+# 插件市场 GitHub 来源的安装载荷：ZCode 加 GitHub 仓库市场时会克隆整个仓库，
+# 插件本体必须能在克隆内容里找到，所以 CI 打 tag 时把 dist/zcode-pet 提交回 main
+# （见 .github/workflows/ci.yml 的「插件产物入库」步）。平时 .gitignore 掉它：
+# 本地组装默认仍在仓库外 ../plugins/zcode-pet（dev 市场），误提交会让每次构建都污染 status
+dist/

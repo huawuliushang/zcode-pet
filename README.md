@@ -45,6 +45,14 @@ cd rust && cargo xtask build-plugin   # 构建 + 组装自包含插件 → ../pl
 ZCode「插件市场 → 添加插件市场」粘贴 `D:\git\pet\plugins`，安装后**新建任务**即自动拉起
 （自动拉起只在 SessionStart；托盘退出后等下次新会话或跑 `/pet`）。
 
+**GitHub 仓库安装（不用本地 Rust）**：ZCode「插件市场 → + → GitHub 仓库」填
+`huawuliushang/zcode-pet` 即可——仓库根 `marketplace.json` + CI 打 tag 时提交回 main 的
+`dist/zcode-pet` 组装产物就是安装载荷（ZCode 加 GitHub 来源时会克隆整个仓库，所以编译产物
+必须入库；`dist/` 平时被 .gitignore，只有 CI 的发版步会 `git add -f`）。发版流程：同一个
+提交里同步 bump `plugin/.zcode-plugin/plugin.json` 与 `marketplace.json` 的 version → 打
+`v*` tag，CI 自动组装 dist、提交回 main 并发 Release（version 不一致会被 CI 挡下）。
+注意：dev 市场版与 GitHub 市场版是两个不同的插件 id，**不要同时装**（hooks 会双份上报）。
+
 插件 hooks 是唯一注册方式；`cargo xtask install`（写全局 hooks，临时开发用）不要与它同装——
 检测到市场已装会直接拒绝（`--force` 可强制）。插件版本缓存按版本各留一份，新版启动时自动清
 更旧副本；手动 `cargo xtask clean-cache [--all|--dry-run]`。

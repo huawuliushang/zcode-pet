@@ -8,7 +8,9 @@
 # 若将来转公开清掉素材，check-assets 会自动降级为提示，verify 两种形态都不红。
 #
 # 产物：push（main 或 tag）时跑 build-plugin 并上传 artifact，run 页面直接下载，
-# 本机不需要装 Rust 也能拿到编译好的插件；打 v* tag 额外发 GitHub Release（附 zip）。
+# 本机不需要装 Rust 也能拿到编译好的插件；打 v* tag 额外发 GitHub Release（附 zip），
+# 并把 dist/zcode-pet 提交回 main——插件市场加 GitHub 仓库来源时 ZCode 直接克隆仓库，
+# 安装载荷必须是仓库内容，所以编译产物得入库（本地默认组装在仓库外 ../plugins，见 README）。
 # PR 只跑验证，不产构建物。
 # 2026-12 起 Node 编排（原 npm scripts + prettier 门禁）整体迁进 rust/crates/xtask，
 # CI 只剩 Rust 工具链一条依赖。
@@ -41,15 +43,33 @@ jobs:
         working-directory: rust
       - name: 组装插件
         if: github.event_name == 'push'
-        run: cargo xtask build-plugin ../out
+        run: cargo xtask build-plugin ../dist
         working-directory: rust
       - name: 上传插件产物
         if: github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
           name: zcode-pet-plugin
-          path: out/zcode-pet/
+          path: dist/zcode-pet/
           retention-days: 14
+      - name: 打 v* tag 时把插件产物提交回 main（GitHub 市场来源的安装载荷）
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          # 版本对账：marketplace.json 的 version 漏 bump 会让市场列表显示旧版本，
+          # 这里直接挡下来，提醒把两个 version 放进同一个发版提交
+          $manifest = (Get-Content plugin/.zcode-plugin/plugin.json -Raw | ConvertFrom-Json).version
+          $catalog = (Get-Content marketplace.json -Raw | ConvertFrom-Json).plugins[0].version
+          if ("$manifest" -ne "$catalog") {
+            Write-Error "marketplace.json 的 version（$catalog）与 plugin.json（$manifest）不一致：先同步 bump 两个文件的 version 再打 tag"
+            exit 1
+          }
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f dist/zcode-pet
+          git commit -m "release: $env:GITHUB_REF_NAME 插件产物入库（GitHub 市场来源安装载荷）[skip ci]"
+          # 发版约定是 tag 打在 main 头上，这里必是快进推送；tag 打在历史提交上会拒推（非快进），属预期保护
+          git push origin HEAD:main
       - name: 打 v* tag 时发 Release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -61,7 +81,7 @@ jobs:
           $log = git log --no-merges --pretty=format:"- %s" $range
           $body = "# $tag 更新日志`n`n" + ($log -join "`n") + "`n`n完整变更见 [commits](https://github.com/$env:GITHUB_REPOSITORY/commits/$tag)"
           [IO.File]::WriteAllText("$PWD/release-notes.md", $body, [Text.UTF8Encoding]::new($false))
-          Compress-Archive -Path out/zcode-pet -DestinationPath "zcode-pet-$tag.zip"
+          Compress-Archive -Path dist/zcode-pet -DestinationPath "zcode-pet-$tag.zip"
           gh release create "$tag" "zcode-pet-$tag.zip" --notes-file release-notes.md --title "$tag"
         env:
           GH_TOKEN: ${{ github.token }}
