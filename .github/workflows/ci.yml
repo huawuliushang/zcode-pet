@@ -27,6 +27,10 @@ jobs:
       contents: write # 只有 tag 步骤发 Release 用到；其余步骤对仓库只读
     steps:
       - uses: actions/checkout@v5
+        with:
+          # Release 步要用 git log 生成「上一版..本版」的更新日志，浅克隆拿不到历史与标签
+          fetch-depth: 0
+          fetch-tags: true
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -50,7 +54,14 @@ jobs:
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
-          Compress-Archive -Path out/zcode-pet -DestinationPath "zcode-pet-$($env:GITHUB_REF_NAME).zip"
-          gh release create "$env:GITHUB_REF_NAME" "zcode-pet-$($env:GITHUB_REF_NAME).zip" --generate-notes --title "$env:GITHUB_REF_NAME"
+          $tag = $env:GITHUB_REF_NAME
+          # 正经更新日志：上一版 tag 到本版之间的提交列表（首个 tag 回落为全部提交）
+          $prev = git describe --tags --abbrev=0 "refs/tags/$tag^" 2>$null
+          if ($LASTEXITCODE -ne 0) { $range = $tag } else { $range = "$prev..$tag" }
+          $log = git log --no-merges --pretty=format:"- %s" $range
+          $body = "# $tag 更新日志`n`n" + ($log -join "`n") + "`n`n完整变更见 [commits](https://github.com/$env:GITHUB_REPOSITORY/commits/$tag)"
+          [IO.File]::WriteAllText("$PWD/release-notes.md", $body, [Text.UTF8Encoding]::new($false))
+          Compress-Archive -Path out/zcode-pet -DestinationPath "zcode-pet-$tag.zip"
+          gh release create "$tag" "zcode-pet-$tag.zip" --notes-file release-notes.md --title "$tag"
         env:
           GH_TOKEN: ${{ github.token }}
