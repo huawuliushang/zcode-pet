@@ -1,0 +1,162 @@
+// zcode-pet 内置默认配置 —— 绝对正确的默认值来源（与 dsh-pet 的 assets/config.jsonc 同一地位）。
+//
+// 合并规则（rust/crates/core/src/config.rs 的 merge_config，与 dsh-pet 同语义）：
+//   - 用户层（<userData>/config.jsonc）写了的字段整段替换这里的对应字段；
+//     没写 → 用这里的值；**写了但非法 → 告警 + 回落这里的值**。
+//   - 「整段替换」不做子键回填：想改 pet.size 就要写完整的 pet 段。
+//     这是有意的（消费端拿到的一定是填满的成品，不需要层层兜底）。
+//   - 修改本文件后要跑 cargo xtask verify（rust/ 目录下）：core::config 测试会钉住
+//     「默认配置永远合法」，check-assets 会核对这里引用的动画名都有对应 webm。
+//
+// 注意（给手改这份文件的人）：不要自己加尾逗号——严格 JSON 不接受；
+// 也别拿会给 JSONC 加尾逗号的格式化工具碰它（原 prettier 时代的教训，ROADMAP.md 有存档）。
+// 朝向（facing）与上次停留位置**不在**这份文件里——它们是运行时状态而非用户偏好，
+// 存在 <userData>/state.json（主进程防抖写盘），避免每次拖拽停稳都重写这份可手改的文件。
+
+{
+  // 宠物本体：尺寸与初始锚定。
+  "pet": {
+    // 尺寸缩放（百分比）：100 = 原尺寸（462 DIP 宽，素材 640×360 按 16:9 换算高度）。
+    // 合法区间 [25, 400]：25% 小到点不中，400% 盖满大半屏。
+    "scale": 100,
+
+    // 初始锚定角落与边距（DIP）。只在**没有**上次停留位置时生效
+    // （位置持久化开着时，重启回到上次停的地方，见 persistPosition）。
+    "position": {
+      // top-left / top-right / bottom-left / bottom-right
+      "corner": "bottom-right",
+      "marginX": 24,
+      "marginY": 24
+    },
+
+    // 位置持久化：拖拽/抛掷停稳约 1 秒后把位置写进 state.json，重启回到原地。
+    // 关掉则每次启动都按 position 角落重新锚定。
+    "persistPosition": true
+  },
+
+  // 拖拽抛掷手感（公式在 rust/crates/core/src/physics.rs，钉死与 dsh-pet 一致的抛掷手感）。
+  //   gravity       抛掷重力（px/s²），越大落地越快；
+  //   restitution   碰边恢复系数 [0,1]，每次反弹保留的速度比例；
+  //   groundFriction 地面水平摩擦（/s），越大滑行越短；
+  //   ceilingBounce 顶边是否反弹（false = 顶到屏幕上沿直接贴住）；
+  //   throwPower    甩出力度倍率（>0），调大更容易飞出远抛。
+  "physics": {
+    "gravity": 1400,
+    "restitution": 0.78,
+    "groundFriction": 2.5,
+    "ceilingBounce": true,
+    "throwPower": 1
+  },
+
+  // 空闲动画链权重（百分比）。idle/turn/move 三档按权重掷骰，
+  // 剩余概率归 action（原地小动作）——例如 62/10/8 时 action 占 20%。
+  "animationWeights": {
+    "idle": 62,
+    "turn": 10,
+    "move": 8
+  },
+
+  // 动画池。名字 = assets/webm 下的文件名（不含扩展名）。
+  // 改这里不需要重新构建（渲染端启动时从主进程拿合并后的配置），
+  // 但 verify 的 check-assets 会核对新名字有对应素材。
+  "animations": {
+    // 待机段（空闲链的 resting 段）与转身段（播完翻转朝向）。
+    "idle": "idle",
+    "turn": "look",
+
+    // 拖起来时播的反馈动画（飞行循环）。
+    "drag": "throw-loop",
+
+    // 走路素材是镜像两份（原生朝左 / 预翻转朝右），播放即隐含朝向、不再叠镜像。
+    "moveLeft": "move-left",
+    "moveRight": "move-right",
+
+    // 点击回应池（点一下身体随机抽一个）。
+    "clickResponses": ["emotion-cheerful", "wave", "emotion-shy", "emotion-angry", "emotion-starry"],
+
+    // 随机小动作池（空闲链的 action 档自播）。
+    "randomActions": [
+      "emotion-cheerful",
+      "land-recover",
+      "emotion-serious",
+      "throw-start",
+      "sleep-enter",
+      "emotion-frightened",
+      "emotion-confused",
+      "wave",
+      "reviewing",
+      "sleep-loop"
+    ],
+
+    // 含可读文字的动画名单：镜像朝向（right）时会反字，空闲链在该朝向下跳过。
+    // GLM 素材包暂无带文字动画，名单留空；换素材包时补上即可。
+    "noMirror": [],
+
+    // 工作状态 → 动画。七个档位都要写全（缺一档按非法回落默认）。
+    // 素材包没有专门的「整理」动作，result 用张望（look）表达"检查一下成果"，
+    // 它同时也是空闲链的转身段——一段素材两用（GLM 包只有 24 段，省着用）。
+    "events": {
+      "idle": "idle",
+      "thinking": "working",
+      "working": "reviewing",
+      "result": "look",
+      "waiting": "waiting",
+      "error": "fail",
+      "done": "jump"
+    }
+  },
+
+  // 工作状态气泡文案（模板占位 {tool} / {error}）。每档可多句随机抽；
+  // 「换个动作」点播目录不在这里（shared/actions.ts 的手工清单，带中文名）。
+  "workStatusTexts": {
+    "idle": ["我在这儿蹲着，有事喊我", "今天也要加油鸭", "闲着也是闲着……打个滚"],
+    "thinking": ["让我想想……", "正在把你的需求翻译成人话", "捋一捋思路"],
+    "working": ["干活ing，别催", "我在忙，马上好", "搬砖中🧱"],
+    "result": ["整理一下结果……", "让我看看成果", "这步成了，收个尾"],
+    "waiting": ["等你点头呢", "这事儿要你拍板", "喂——需要你批准一下"],
+    "error": ["手滑了，再来一次", "出了点小岔子", "没搞砸没搞砸，再试试"],
+    "done": ["搞定！", "收工～", "这波不亏"]
+  },
+
+  // ZCode 主程序路径。留空 = 自动探测（配置 → ZCODE_EXE 环境变量 → 常见安装位置）。
+  // 托盘「打开 ZCode」用它；路径不存在时该菜单项自动禁用。
+  "zcodeExe": "",
+
+  // 素材套件：<userData>/pets/<套件名>-animation/ 的套件名（去掉 -animation 后缀）。
+  // 留空 = 不启用套件（散装目录 animations/ 里的素材仍然生效）。
+  // webm 解析顺序：散装 → 套件 → 内置，**同名素材用户优先**——往套件目录放一套与
+  // 内置同名的 webm 即可整体换形象。设置页「素材套件」下拉改的就是这一项；
+  // 目录不存在时按留空处理并在日志告警。动画名本身仍是文件名（不含扩展名），
+  // 想让新素材进空闲链/点击回应，把它们的名字写进上面 animations 段的对应池。
+  "assetPack": "",
+
+  // ⚡ tokens 速度角标：工作时脚下常驻「⚡ 42 tok/s」（每次模型调用完成即刷新，
+  // 口径 = 该次调用的生成 token 数 ÷ 生成窗口，已剔除首字延迟），收工后随 done 档
+  // 定格为「⚡ 总token · 轮均速度」。数据来自主进程对 ZCode 用量库
+  // （~/.zcode/cli/db/db.sqlite，ZCODE_HOME 可覆盖）的**只读**轮询——桌宠对该库
+  // 零写入；关掉开关只是隐藏角标，不产生也不清除任何磁盘痕迹。库不可用时角标
+  // 静默不显示，其余功能不受影响。
+  "tokenSpeed": {
+    "enabled": true
+  },
+
+  // 渲染性能。动画素材本身是 30fps，但纯空闲循环（没搬砖、没气泡、没拖拽/菜单）
+  // 没必要满速画：渲染每帧固定开销随帧率线性，空闲降到 24fps 省约 20%，肉眼基本无感。
+  // idleFps 合法区间 [10, 60]；写 30 即完全不降帧。搬砖 / 气泡 / 菜单 / 拖拽 / 抛掷 /
+  // 漫游 / 挤压时始终回满素材帧率，动作连贯性不受影响。
+  // 另：窗口隐藏（托盘「隐藏我」）或锁屏 / 熄屏时会整体暂停渲染与解码，与这项无关。
+  "performance": {
+    "idleFps": 24
+  },
+
+  // 字体：宠物窗（气泡 / 速度角标 / 右键菜单）与设置页分开设置，互不影响。
+  // 取值三选一：
+  //   "builtin"         内置上首软糖体（默认；随 exe 内嵌，零额外内存）
+  //   "system-default"  Windows 系统默认界面字体（系统消息字体 + 中文微软雅黑兜底）
+  //   "system:<显示名>"  系统已装字体（设置页「字体」分区里选；字体文件走内存映射，不占私有内存）
+  // 选中的系统字体缺字时自动回落内置软糖体；找不到字体也自动回落内置。
+  "fonts": {
+    "pet": "builtin",
+    "settings": "builtin"
+  }
+}
