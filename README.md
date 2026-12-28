@@ -42,20 +42,37 @@ plugin/             ZCode 插件源码        assets/  默认配置 + webm + 随
 
 ### 方式一：ZCode 插件（推荐）
 
+#### 一句话安装
+
+在 ZCode 里新建任务，直接发这句话：
+
+> 帮我添加 GitHub 插件市场 `https://github.com/huawuliushang/zcode-pet`，并安装其中的 `zcode-pet` 插件。
+
+ZCode 会添加插件市场 `zcode-pet-market` 并安装 `zcode-pet`，按提示确认即可。装好后**新建任务**
+生效（自动拉起只在 SessionStart；托盘退出后等下次新会话或跑 `/pet`）。
+
+#### 手工安装（GitHub 仓库，不用本地 Rust）
+
+1. 打开 ZCode 的插件市场（插件管理 → 发现）；
+2. 点右上角 **+** → **GitHub 仓库**，填 `huawuliushang/zcode-pet`，确认添加市场 `zcode-pet-market`；
+3. 在市场里找到 **ZCode 桌宠**（`zcode-pet`），点安装并启用；
+4. 安装完成后**新建任务**即自动拉起（或托盘退出后等下次新会话 / 跑 `/pet`）。
+
+仓库根 `marketplace.json` + CI 打 tag 时提交回 main 的 `dist/zcode-pet` 组装产物就是安装载荷
+（ZCode 加 GitHub 来源时会克隆整个仓库，所以编译产物必须入库；`dist/` 平时被 .gitignore，
+只有 CI 的发版步会 `git add -f`）。发版流程：同一个提交里同步 bump
+`plugin/.zcode-plugin/plugin.json` 与 `marketplace.json` 的 version → 打 `v*` tag，CI 自动
+组装 dist、提交回 main 并发 Release（version 不一致会被 CI 挡下）。
+注意：dev 市场版与 GitHub 市场版是两个不同的插件 id，**不要同时装**（hooks 会双份上报）。
+
+#### 本地构建安装（开发）
+
 ```bash
 cd rust && cargo xtask build-plugin   # 构建 + 组装自包含插件 → ../plugins/zcode-pet（≈30MB）
 ```
 
-ZCode「插件市场 → 添加插件市场」粘贴 `D:\git\pet\plugins`，安装后**新建任务**即自动拉起
-（自动拉起只在 SessionStart；托盘退出后等下次新会话或跑 `/pet`）。
-
-**GitHub 仓库安装（不用本地 Rust）**：ZCode「插件市场 → + → GitHub 仓库」填
-`huawuliushang/zcode-pet` 即可——仓库根 `marketplace.json` + CI 打 tag 时提交回 main 的
-`dist/zcode-pet` 组装产物就是安装载荷（ZCode 加 GitHub 来源时会克隆整个仓库，所以编译产物
-必须入库；`dist/` 平时被 .gitignore，只有 CI 的发版步会 `git add -f`）。发版流程：同一个
-提交里同步 bump `plugin/.zcode-plugin/plugin.json` 与 `marketplace.json` 的 version → 打
-`v*` tag，CI 自动组装 dist、提交回 main 并发 Release（version 不一致会被 CI 挡下）。
-注意：dev 市场版与 GitHub 市场版是两个不同的插件 id，**不要同时装**（hooks 会双份上报）。
+ZCode「插件市场 → 添加插件市场」粘贴本机生成的 `plugins` 目录（如 `D:\git\pet\plugins`），
+安装后**新建任务**即自动拉起。
 
 插件 hooks 是唯一注册方式；`cargo xtask install`（写全局 hooks，临时开发用）不要与它同装——
 检测到市场已装会直接拒绝（`--force` 可强制）。插件版本缓存按版本各留一份，新版启动时自动清

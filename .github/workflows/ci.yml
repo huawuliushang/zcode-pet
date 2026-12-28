@@ -4,8 +4,8 @@
 # 托盘 / MSVC 静态库 vpx.lib / 随包 Windows PE ffmpeg.exe）。Linux 上仅 tray-icon 的 GTK
 # 依赖就会在 glib-sys 的 pkg-config 处编不过，补系统包也测不到交付平台。
 #
-# 素材说明：webm 动画随私库入库（自用特例），CI 里 check-assets 走严格校验；
-# 若将来转公开清掉素材，check-assets 会自动降级为提示，verify 两种形态都不红。
+# 素材说明：webm 动画随仓库随包分发（MIT），CI 里 check-assets 走严格校验；
+# 若素材目录为空（未转码的克隆），check-assets 会自动降级为提示，verify 两种形态都不红。
 #
 # 产物：push（main 或 tag）时跑 build-plugin 并上传 artifact，run 页面直接下载，
 # 本机不需要装 Rust 也能拿到编译好的插件；打 v* tag 额外发 GitHub Release（附 zip），
