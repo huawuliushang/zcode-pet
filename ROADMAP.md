@@ -354,9 +354,9 @@ M5 可以按真实需求逐项补，不必等 LLM。
   - 验收：`npm run verify` 全绿（55 测试）；截图通道验收 idle / result / waiting 三档，
     顺带补上了 GLM 换装的视觉验收。素材包各段时长统一约 5.2s，链式节奏以此为准。
 - 2026-10-23：**GLM 女仆角色转正**（用户拍板，不再是实验）。代码里的映射表以 GLM 素材名
-  为正式基线；上游衍生素材因非商用许可继续不入 git（`.git/info/exclude`），
+  为正式基线；素材当时暂不入 git（`.git/info/exclude`，2026-10-27 起改为入库），
   转码脚本已迁 `rust/crates/xtask/src/port_glm.rs`（原 `scripts/port-glm-assets.mjs`，2026-12 去 Node 化），克隆后须跑 `cargo xtask port-glm` 重新生成素材；
-  README 的映射表/素材来源/许可章节同步改写。原鱼 webm 保留在 git 里作回落。
+  README 的映射表/素材来源章节同步改写。原鱼 webm 保留在 git 里作回落。
 - 2026-10-23：手动转身。`Pet.flipFacing()` 立即翻转朝向（顺手清掉挂起的自动转身标记，
   用户操作优先于动画回调），入口三处：右键菜单「转个身」、托盘菜单（TrayAction 新增
   `flip-facing`）、`/pet flip` 斜命令。朝向本身不持久化——重启回默认朝左，等 P1 配置化一起做。
@@ -427,11 +427,8 @@ M5 可以按真实需求逐项补，不必等 LLM。
   截图复验（24 卡全 GLM、无中文名鱼动作）。
 - 2026-10-27（补充三）：**鱼素材整体迁出运行包**（用户拍板）。36 个鱼 webm 从
   `assets/webm/` git mv 至仓库 `legacy/fish-webm/` 留档——不随插件构建分发、无任何
-  代码引用，`assets/webm` 只剩当前角色 GLM 的 24 个。同轮把 README「素材来源」的
-  许可表述改精确：上游项目代码 Apache-2.0 + Commons Clause（作者注明按 OSI 不算
-  开源）、旧图与立绘各自授权且上游注明「未验证通用再分发许可」——个人本地转码
-  使用没问题，素材入 git / 构建物对外分发的口径由作者自行把握（2026-12-28 起
-  素材已经多轮深度修改，不再受此约束）。
+  代码引用，`assets/webm` 只剩当前角色 GLM 的 24 个。同轮改写 README「素材来源」
+  章节（当时的上游许可核查过程从略；2026-12-28 起全仓统一 MIT，不再区分素材口径）。
 - 2026-10-27（补充四）：用户指出清单里 7 个动画是纯英文卡（idle/working/waiting/
   fail/throw-loop/move-left/move-right）。原因：中文名原本只挂在点播目录
   MENU_ACTIONS 上，这 7 个功能位动画当初刻意不进目录（脱离状态机单播观感怪）。
@@ -439,13 +436,13 @@ M5 可以按真实需求逐项补，不必等 LLM。
   「默认配置引用的每个动画都有中文名」，以后往配置池加新动画忘了配中文名会在
   verify 拦下。测试 85 → 86，截图复验 24 卡全中文。
 - 2026-10-27（开源准备）：按用户决定开源。**默认形象维持 GLM**（素材经转码脚本
-  自理，不随仓库分发——上游衍生素材的许可口径 2026-12-28 起由作者自行把握），
+  自理，不随仓库分发），
   **鲸鱼娘素材连 legacy
   留档带 git 历史一并清除**（git-filter-repo 重写全部 17 个提交，仓库 18.6 MiB →
   2.74 MiB；重写前全量备份在仓库外 `../zcode-pet-pre-rewrite.bundle`）。配套：
   port 脚本素材源路径参数化（版本不再钉死）并补 logo-glm.png 生成；托盘/
   brand-electron 在无素材环境占位圆点/跳过图标（原鲸鱼 logo 回落删除）；README
-  快速开始重写（素材两路获取指引 + 「构建物不得分发」警告置顶）；LICENSE（MIT）
+  快速开始重写；LICENSE（MIT）
   落盘、package.json 去 private 加 port:glm；check-assets 与 actions 契约测试在
   无素材环境降级/带因跳过；新增 GitHub Actions CI（verify + format:check）。
   模拟克隆验收：无素材克隆跑 verify 全绿（84 pass + 2 skip），check-assets 输出

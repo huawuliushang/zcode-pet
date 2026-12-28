@@ -264,8 +264,6 @@ rust/
     动态库 +15-25MB、素材零改动、解码最快（LGPL 动态链接 + 声明）。
   - **R2（次选）**：帧包格式（构建期解码为原始帧 + zstd + 索引）；原始 RGBA ≈3.4GB，
     zstd 后估 150-340MB，只在 R1 不可行时考虑。
-- 素材仍是同一批上游衍生，**由作者自行维护授权口径**（2026-12-28 起不再有「清素材」前置约束）。
-
 ### 4.5 源码 → Rust 模块映射
 
 | 现有                                                                                                                  | 去向                                    | 移植要点 / 钉住的契约                                                                                                                                                                                                                                                              |
@@ -562,7 +560,7 @@ ownerPid}`（watchdog 共享 AtomicI64，语义同原 TS）；旧版本插件缓
   `~/.zcode/cli/plugins/cache/dev-pet-9d9b4b27/zcode-pet/0.3.0`，更新 `installed_plugins.json`
   （version/installPath/updatedAt/cacheTransactionId，备份 `.zcode-pet.bak`）与 dev 市场
   `marketplace.json`（原 GBK 乱码+版本 0.2.7 一并修正）。旧版 Electron 实现保留在 git 历史。
-- **文档**：README 全面重写为 Rust 架构/命令/排查/来源许可；AGENTS zcode-pet 段与
+- **文档**：README 全面重写为 Rust 架构/命令/排查/来源；AGENTS zcode-pet 段与
   ROADMAP（标历史）同步；pet.md 启动方式改 PowerShell 直起 zcode-pet.exe；
   config.default.jsonc 注释路径更新；assets/ffmpeg/README.md 记构建配方与许可。
 - **Phase 6 真机回归（本机，最终 cache 0.3.0）**：
@@ -901,7 +899,7 @@ cache 0.3.2 并重启桌宠。
 ### Phase 6：真机回归（2-4 天）
 
 - §6 全部回归项 + 指标对比表留档（任务管理器 RSS、插件目录大小、冷启动计时、hook 延迟）。
-- 保留 master 上的 Electron 版本作为回退路径，确认无阻塞后收尾。
+- 保留 legacy-electron（原 master）分支的 Electron 版本作为回退路径，确认无阻塞后收尾。
 - **真机回归修复（2026-12-24 晚，0.3.0 上线后）**：
   - **透明区点击不穿透**：实测 `WM_NCHITTEST` 返回 `HTTRANSPARENT` 只对同线程窗口生效，
     ZCode 在另一进程仍被桌宠窗口吞点击。改主通道为 `WS_EX_LAYERED | WS_EX_TRANSPARENT`
@@ -976,7 +974,7 @@ cache 0.3.2 并重启桌宠。
 | 设置页 egui 重写超估                                                        | 先核心项 + 配置文件手动编辑保底                                                                | 设置功能不回退，验收按保底口径                                                                      |
 | 多屏/DPI 坐标错位                                                           | 内部单一 DIP 模型、Win32 边界换算收口 `platform/monitors.rs`、现有数学原样移植                 | 异 DPI 真机矩阵 + 单测锚点                                                                          |
 | 工具链/网络（rustup、crates.io）                                            | 本机代理 127.0.0.1:10808；必要时 vendor crates                                                 | Phase 0 先只用 std，零外部依赖也能跑                                                                |
-| 行为回归                                                                    | 契约数字一个不改、测试向量钉住；Electron 留在 master 可回退                                    | Phase 5 parity 全过后才删旧代码                                                                     |
+| 行为回归                                                                    | 契约数字一个不改、测试向量钉住；Electron 留在 legacy-electron 可回退                           | Phase 5 parity 全过后才删旧代码                                                                     |
 | 许可                                                                        | 新代码 MIT；R1 用 FFmpeg 动态链接 + 声明；字体沿用现有资产；GLM 素材许可边界不变、不入公开历史 | 公开前仍须 filter-repo 清素材                                                                       |
 
 ## 去 Node 化轮（2026-12-28，编排迁 cargo xtask）

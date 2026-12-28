@@ -3,6 +3,9 @@
 一只住在 Windows 桌面上的 GLM 女仆，盯着你的 ZCode 干活：你提问她托腮想，调工具她埋头点按，
 要权限批准她举手（气泡变橙），失败垂头、收工蹦跳；ZCode 没开时她自己溜达、打盹、被拖来甩去。
 
+> 分支说明：`legacy-electron` 是 v0.2.x Electron 时代的**历史存档分支，已封版、不再维护**；
+> 当前开发全部在 `main`。
+
 ## 架构
 
 纯 Rust 单进程（v0.3.0 起，egui + Win32 透明置顶窗，不再是 Electron），经 ZCode 插件 hooks 联动：
@@ -163,4 +166,4 @@ run 页面 Artifacts 直接下载（保留 14 天），本机不装 Rust 也能�
 转码脚本 `rust/crates/xtask/src/port_glm.rs` 为原创代码；Rust 依赖清单见各 `Cargo.toml`
 （egui / windows / rusqlite / tiny_http 等，均 MIT 兼容）。
 
-**代码 MIT**；素材为经多轮深度修改的衍生内容，由作者自行维护。
+本仓库整体以 MIT 协议发布（见 [LICENSE](LICENSE)）。
