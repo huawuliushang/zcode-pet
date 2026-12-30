@@ -37,6 +37,12 @@ pub const ONCE_WATCHDOG_MS: u64 = 10_000;
 /// 拖拽判定的硬编码阈值（px）——TS pet.ts 实际行为 4px（§3.5：DRAG_THRESHOLD=5 未使用）。
 pub const DRAG_MOVE_PX: f64 = 4.0;
 
+/// 轨迹采样节流（ms）：egui 会把指针移动事件按 ~1ms 粒度重放给 ui，逐个入轨迹会让
+/// 速度估计的分段全部小于 `SEG_MIN_DT_MS`（8ms）而被跳过，初速恒 0（抛掷永远判成
+/// 「放下」，2026-12-30 trace.log 实锤）。节流到 ≥10ms 后段距落在过滤线之上，
+/// 估计器按原设计工作。
+pub const TRAIL_SAMPLE_MS: f64 = 10.0;
+
 /// 舞台发出的命令（app 消费）。
 #[derive(Debug, Clone, PartialEq)]
 #[allow(dead_code)] // 部分命令（OpenSettings/HideWindow/几何热插拔）等 Phase 4B/托盘/热插拔接入
@@ -612,6 +618,8 @@ impl Stage {
         self.play(&anim, false, now);
     }
 
+    /// 轨迹记屏幕坐标——估计的是光标速度；不能用窗口局部坐标（窗口弹簧追赶期间
+    /// 光标相对窗口在动，松手会算出反向速度把宠物弹回去）。
     pub fn pointer_move(&mut self, pointer_screen: (f64, f64), now: Instant) {
         if !self.drag.dragging {
             return;
@@ -627,11 +635,18 @@ impl Stage {
         }
         self.drag.target = target;
         let t_ms = now.duration_since(self.drag.press_at.unwrap_or(now)).as_secs_f64() * 1000.0;
-        self.drag.trail.push(DragSample {
-            t: t_ms,
-            x: pointer_screen.0,
-            y: pointer_screen.1,
-        });
+        // 节流入轨迹（见 TRAIL_SAMPLE_MS）
+        let need = match self.drag.trail.last() {
+            Some(s) => t_ms - s.t >= TRAIL_SAMPLE_MS,
+            None => true,
+        };
+        if need {
+            self.drag.trail.push(DragSample {
+                t: t_ms,
+                x: pointer_screen.0,
+                y: pointer_screen.1,
+            });
+        }
         let trimmed: Vec<DragSample> = trim_trail(&self.drag.trail, t_ms).to_vec();
         self.drag.trail = trimmed;
     }
@@ -652,6 +667,10 @@ impl Stage {
 
         // 松手 → 估算初速并抛掷
         let (vx, vy) = estimate_release_velocity(&self.drag.trail, t_ms, None, None);
+        crate::trace::mark(&format!(
+            "pointer_up t={t_ms:.0}ms len={} vx={vx:.0} vy={vy:.0}",
+            self.drag.trail.len(),
+        ));
         if vx == 0.0 && vy == 0.0 {
             self.enter_idle(now);
             return false;

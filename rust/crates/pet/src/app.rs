@@ -1328,6 +1328,11 @@ impl PetApp {
             )
         });
         let (pressed, down, released, latest, interact, secondary) = input;
+        // outer_rect 与 egui 指针坐标同为 ui points（逻辑 DIP，egui ViewportInfo 文档
+        // "in monitor space and ui points scale"），直接相加即屏幕 DIP——不要 /ppp。
+        // 注意 outer_rect 每帧只更新一次：跟手期间窗口在动、重放事件是逐个到达的，
+        // 逐事件相加会有 ±1 帧的滞后毛刺；速度估计靠均值+峰值混合 + TRAIL_SAMPLE_MS
+        // 节流消化，别在这里做逐事件补偿。
         let to_screen = |p: Pos2| -> (f64, f64) {
             (outer.x as f64 + p.x as f64, outer.y as f64 + p.y as f64)
         };
