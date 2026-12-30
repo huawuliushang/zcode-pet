@@ -72,7 +72,17 @@
     "moveRight": "move-right",
 
     // 点击回应池（点一下身体随机抽一个）。
-    "clickResponses": ["emotion-cheerful", "wave", "emotion-shy", "emotion-angry", "emotion-starry"],
+    "clickResponses": [
+      "emotion-cheerful",
+      "wave",
+      "emotion-shy",
+      "emotion-angry",
+      "emotion-starry",
+      "finger-heart",
+      "emotion-laugh",
+      "emotion-smug",
+      "emotion-cry"
+    ],
 
     // 随机小动作池（空闲链的 action 档自播）。
     "randomActions": [
@@ -85,7 +95,18 @@
       "emotion-confused",
       "wave",
       "reviewing",
-      "sleep-loop"
+      "sleep-loop",
+      "emotion-laugh",
+      "emotion-smug",
+      "emotion-sleepy",
+      "nod",
+      "shake-head",
+      "finger-heart",
+      "clap",
+      "maid-clean",
+      "maid-tea",
+      "maid-bow",
+      "dance"
     ],
 
     // 含可读文字的动画名单：镜像朝向（right）时会反字，空闲链在该朝向下跳过。
@@ -94,7 +115,8 @@
 
     // 工作状态 → 动画。七个档位都要写全（缺一档按非法回落默认）。
     // 素材包没有专门的「整理」动作，result 用张望（look）表达"检查一下成果"，
-    // 它同时也是空闲链的转身段——一段素材两用（GLM 包只有 24 段，省着用）。
+    // 它同时也是空闲链的转身段——一段素材两用。done 用撒花庆祝（AI 生成的
+    // 后补段），蹦一下（jump）仍留在「换个动作」点播目录里。
     "events": {
       "idle": "idle",
       "thinking": "working",
@@ -102,7 +124,7 @@
       "result": "look",
       "waiting": "waiting",
       "error": "fail",
-      "done": "jump"
+      "done": "celebrate"
     }
   },
 

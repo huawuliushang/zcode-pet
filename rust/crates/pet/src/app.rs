@@ -644,7 +644,7 @@ impl PetApp {
                 self.stage.say("你好呀", Duration::from_millis(2500), "", false, now);
             }
             "dance" => {
-                self.stage.play("jump", true, now);
+                self.stage.play("dance", true, now);
                 self.stage.say("看我跳舞！", Duration::from_millis(2500), "", false, now);
             }
             "sleep" => {
@@ -660,7 +660,7 @@ impl PetApp {
                 self.stage.say("等你点头呢", Duration::from_millis(2500), "", false, now);
             }
             "celebrate" => {
-                self.stage.play("jump", true, now);
+                self.stage.play("celebrate", true, now);
                 self.stage.say("搞定！", Duration::from_millis(2500), "", false, now);
             }
             "flip" => {

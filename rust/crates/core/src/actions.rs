@@ -37,6 +37,19 @@ pub const MENU_ACTIONS: &[MenuAction] = &[
     MenuAction { anim: "sleep-loop", label: "睡死过去" },
     MenuAction { anim: "wake", label: "睡醒起身" },
     MenuAction { anim: "reviewing", label: "埋头查看" },
+    MenuAction { anim: "emotion-laugh", label: "开怀大笑" },
+    MenuAction { anim: "emotion-cry", label: "委屈大哭" },
+    MenuAction { anim: "emotion-smug", label: "得意洋洋" },
+    MenuAction { anim: "emotion-sleepy", label: "犯困哈欠" },
+    MenuAction { anim: "nod", label: "点头如捣蒜" },
+    MenuAction { anim: "shake-head", label: "摇头拒绝" },
+    MenuAction { anim: "finger-heart", label: "比心" },
+    MenuAction { anim: "clap", label: "拍手鼓掌" },
+    MenuAction { anim: "celebrate", label: "撒花庆祝" },
+    MenuAction { anim: "dance", label: "跳个舞" },
+    MenuAction { anim: "maid-clean", label: "擦桌掸灰" },
+    MenuAction { anim: "maid-tea", label: "端茶奉客" },
+    MenuAction { anim: "maid-bow", label: "鞠躬迎宾" },
 ];
 
 /// 完整点播目录条目（合并结果；内置条目借用常量，用户条目持有）。
