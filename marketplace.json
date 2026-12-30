@@ -4,7 +4,7 @@
     {
       "name": "zcode-pet",
       "source": "./dist/zcode-pet",
-      "version": "0.3.4",
+      "version": "0.3.5",
       "description": "ZCode 桌宠：把 ZCode 的工作状态（思考/干活/等待批准/出错/收工）实时映射到桌面上的 Q 版小女仆，安装后随新会话自动启动。0.3.0 起为纯 Rust 重写（单 exe + 随包素材，零运行时依赖）。",
       "displayName": "ZCode Pet",
       "displayName_i18n": {
