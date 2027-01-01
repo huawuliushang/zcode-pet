@@ -222,6 +222,22 @@ pub fn should_interrupt(prev: WorkState, next: WorkState) -> bool {
     prev != next
 }
 
+/// 语音播报的触发口径（与气泡分开）：气泡每次状态切换都换，语音只在**里程碑**出声——
+/// 等待批准 / 出错 / 收工 / 回到空闲，以及从空闲、收工、出错**进入**忙碌（思考 / 干活 /
+/// 整理结果）。忙碌档内部的互切是逐工具发生的（每次工具调用始末各一次），不出声；
+/// 批准之后从等待回到忙碌也不出声——刚说过「等你点头」，紧接着再来一句就吵了。
+pub fn is_voice_milestone(prev: WorkState, next: WorkState) -> bool {
+    if prev == next {
+        return false;
+    }
+    match next {
+        WorkState::Waiting | WorkState::Error | WorkState::Done | WorkState::Idle => true,
+        WorkState::Thinking | WorkState::Working | WorkState::Result => {
+            matches!(prev, WorkState::Idle | WorkState::Done | WorkState::Error)
+        }
+    }
+}
+
 /// 工具名 → 人类可读的中文描述（气泡里说"我在改 xxx"）。
 /// 未知工具原样透出，不猜。
 pub fn describe_tool(tool: Option<&str>) -> Option<String> {
@@ -296,24 +312,36 @@ pub fn status_line(
     status: &PetStatus,
     texts: &HashMap<WorkState, Vec<String>>,
 ) -> String {
+    status_line_picked(rng, status, texts).0
+}
+
+/// [`status_line`] 的完整版：同时返回这次**抽中的随机台词**（`None` = 池空没抽）。
+/// 语音播报靠它做台词→语音关联：就算展示行被任务详情整体顶掉，抽中的台词也照样
+/// 返回——她"说"的还是这句，气泡只是把这行的细节写得更具体。
+pub fn status_line_picked(
+    rng: &mut dyn Rng,
+    status: &PetStatus,
+    texts: &HashMap<WorkState, Vec<String>>,
+) -> (String, Option<String>) {
     let pool: &[String] = texts.get(&status.state).map(|v| v.as_slice()).unwrap_or(&[]);
     let base = if pool.is_empty() {
         String::new()
     } else {
         pick(rng, pool, None).clone()
     };
+    let picked = (!base.is_empty()).then(|| base.clone());
     let desc = describe_tool(status.tool.as_deref());
 
     // 任务详情：忙碌/整理档点名具体任务，比"干活ing"信息量大得多
     if let (Some(task), Some(desc)) = (&status.task, &desc)
         && (status.state == WorkState::Working || status.state == WorkState::Result) {
-            return format!("{}：{}", desc, truncate(task, 24));
+            return (format!("{}：{}", desc, truncate(task, 24)), picked);
         }
 
     let Some(desc) = desc else {
-        return base;
+        return (base, picked);
     };
-    match status.state {
+    let line = match status.state {
         WorkState::Working | WorkState::Result => format!("{}（{}）", base, desc),
         WorkState::Error => match &status.error {
             Some(err) => format!("{}：{}", base, truncate(err, 40)),
@@ -321,7 +349,8 @@ pub fn status_line(
         },
         WorkState::Waiting => format!("{}（{}）", base, desc),
         _ => base,
-    }
+    };
+    (line, picked)
 }
 
 /// 截断长文本（气泡宽度有限）。按**字符数**截断（与 JS 的 UTF-16 code unit 语义在
@@ -687,5 +716,76 @@ mod tests {
         assert_eq!(r.state, WorkState::Result);
         let line = status_line(&mut SeqRng::new([0.0]), &r, &texts());
         assert!(line.starts_with("改文件："), "实际：{line}");
+    }
+
+    #[test]
+    fn status_line_picked_返回抽中台词_池空返回_none() {
+        let now = 10_000;
+        let s = reduce_event(
+            &initial_status(now),
+            ZCodeHookEvent::PreToolUse,
+            &payload(serde_json::json!({"tool_name": "Bash"})),
+            now,
+        );
+        // 展示行被工具描述装饰，但抽中的台词原样返回（语音关联用）
+        let (line, picked) = status_line_picked(&mut SeqRng::new([0.0]), &s, &texts());
+        let working = "干活中";
+        assert_eq!(picked.as_deref(), Some(working));
+        assert!(line.contains(working), "实际：{line}");
+        // 任务详情顶掉展示行时，抽中的台词也照样返回（她"说"的还是这句）
+        let s2 = reduce_event(
+            &initial_status(now),
+            ZCodeHookEvent::PreToolUse,
+            &payload(serde_json::json!({
+                "tool_name": "Write",
+                "tool_input": {"file_path": "C:\\a\\组件文档.md"},
+            })),
+            now,
+        );
+        let (line2, picked2) = status_line_picked(&mut SeqRng::new([0.0]), &s2, &texts());
+        assert_eq!(picked2.as_deref(), Some(working));
+        assert_eq!(line2, "改文件：组件文档.md");
+        // 池空：没抽 → None（展示行仍按既有规则拼工具描述，与本函数无关）
+        let empty = HashMap::new();
+        let (_, picked3) = status_line_picked(&mut SeqRng::new([0.0]), &s, &empty);
+        assert_eq!(picked3, None);
+    }
+
+    #[test]
+    fn 语音里程碑_只在关键节点出声_忙碌档内部互切与批准后恢复不出声() {
+        use WorkState::{Done, Error, Idle, Result, Thinking, Waiting, Working};
+        // 出声：等待批准 / 出错 / 收工 / 回空闲，以及从空闲、收工、出错进入忙碌
+        for (prev, next) in [
+            (Idle, Thinking),
+            (Idle, Working),
+            (Done, Thinking),
+            (Done, Working),
+            (Error, Working),
+            (Error, Idle),
+            (Working, Waiting),
+            (Result, Error),
+            (Working, Done),
+            (Thinking, Done),
+            (Done, Idle),
+            (Waiting, Error),
+        ] {
+            assert!(is_voice_milestone(prev, next), "{prev:?} → {next:?} 应出声");
+        }
+        // 不出声：忙碌档内部互切（逐工具）、批准后从等待回到忙碌、同状态
+        for (prev, next) in [
+            (Thinking, Working),
+            (Thinking, Result),
+            (Working, Result),
+            (Result, Working),
+            (Result, Thinking),
+            (Waiting, Working),
+            (Waiting, Thinking),
+            (Waiting, Result),
+            (Idle, Idle),
+            (Working, Working),
+            (Done, Done),
+        ] {
+            assert!(!is_voice_milestone(prev, next), "{prev:?} → {next:?} 不应出声");
+        }
     }
 }

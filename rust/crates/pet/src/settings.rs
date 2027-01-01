@@ -10,16 +10,16 @@
 //! 「UI → 操作队列 → 主逻辑」这条单向流，避免在 deferred 回调里碰不可 Send 的 App 状态。
 //!
 //! 7 分区（原「ZCode」分区已按用户要求隐藏，仅 `ZCODE_PET_SETTINGS_PANE=zcode` 自检可达）：
-//! 尺寸与位置 / 动画与形象 / 拖拽抛掷手感 / 空闲动作权重 / 状态文案（7 档草稿 + 句数徽标 +
-//! 空档预警）/ 启动方式（随 ZCode 启动开关 + 桌面快捷方式）/ 字体（宠物与设置页分开选）。
-//! 校验统一走 `core::config`
+//! 尺寸与位置 / 动画与形象 / 拖拽抛掷手感 / 空闲动作权重 / 文案与语音（7 档台词逐行编辑 +
+//! 台词→语音关联 + 声音包）/ 启动方式（随 ZCode 启动开关 + 桌面快捷方式）/ 字体（宠物与
+//! 设置页分开选）。校验统一走 `core::config`
 //! （`build_user_config`），本文件只负责把表单值组装成与配置结构一致的 patch——非法值
 //! （NaN/null）原样送进去让主逻辑整体拒绝，绝不落半份配置。
 //!
 //! 素材区（动画与形象）全是立即生效操作，不走底部「保存」；`assetPack` 由该区独占管理
 //! （配置里的 `animations` 等手改字段保存时由主逻辑透传，不会被表单抹掉）。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,13 +27,15 @@ use eframe::egui::{self, Align2, Color32, Context, FontId, Margin, RichText, Str
 use serde_json::{Map, Value, json};
 
 use zcode_pet_core::actions::{MENU_ACTIONS, functional_anim_label};
-use zcode_pet_core::config::{PetConfig, Position};
+use zcode_pet_core::config::{PetConfig, Position, VoiceLineBindings};
 use zcode_pet_core::displays::{nearest_index, rect_at_point, rect_bottom, rect_right};
 use zcode_pet_core::motion::Corner;
 use zcode_pet_core::types::{DesktopGeometry, WORK_STATES, WorkState};
 use zcode_pet_core::user_assets::{AnimRefs, AssetSource, AssetsInventory, referenced_anim_names};
+use zcode_pet_core::voice_pack::DEFAULT_PACK_NAME;
 
 use crate::services::user_assets::UserAssets;
+use crate::services::voice::{ActiveBuiltinPack, PoolClip, VoiceInventory};
 
 /// 设置窗标题（与 Electron 版 `new BrowserWindow({ title })` 一致）。
 pub const SETTINGS_TITLE: &str = "ZCode 桌宠 · 设置";
@@ -46,7 +48,10 @@ pub fn viewport_id() -> ViewportId {
 }
 
 /// 设置窗内尺寸（DIP）与外框估算尺寸（含标题栏/边框，居中与夹回时用）。
-const SETTINGS_INNER_SIZE: [f32; 2] = [700.0, 540.0];
+/// 文案与语音合并后一页三块（播报设置 + 声音包 + 台词逐行区），加大到 860×720 DIP
+/// 让主区域首屏可见、台词行放得下整句（位置另存 state.json，尺寸一直是这份常量，
+/// 加大不影响老用户；4K@200% 的逻辑工作区 ~1920×1056 装得下）。
+const SETTINGS_INNER_SIZE: [f32; 2] = [860.0, 720.0];
 const SETTINGS_OUTER_SIZE: (f64, f64) = (740.0, 600.0);
 
 /// 设置窗本次打开时的外框左上角（屏幕 DIP，egui points）：
@@ -115,7 +120,9 @@ pub enum SettingsPane {
     Assets,
     Physics,
     Weights,
-    Texts,
+    /// 文案与语音（原「状态文案」+「语音播报」两页合并）：7 档台词逐行编辑、台词→语音
+    /// 关联、播报设置与声音包，选中哪个状态，台词和它的语音池就一起显示。
+    TextsVoice,
     /// 启动方式：随 ZCode 启动（持久化配置）+ 桌面快捷方式（磁盘 .lnk 为真相）两个独立开关。
     Startup,
     /// 已隐藏（不进 `ALL` / 左侧导航）：原「主程序路径」配置页，程序瘦身后不再需要 UI 入口。
@@ -131,7 +138,7 @@ impl SettingsPane {
         Self::Assets,
         Self::Physics,
         Self::Weights,
-        Self::Texts,
+        Self::TextsVoice,
         Self::Startup,
         Self::Fonts,
     ];
@@ -143,7 +150,7 @@ impl SettingsPane {
             Self::Assets => "assets",
             Self::Physics => "physics",
             Self::Weights => "weights",
-            Self::Texts => "texts",
+            Self::TextsVoice => "texts-voice",
             Self::Startup => "startup",
             Self::ZCode => "zcode",
             Self::Fonts => "fonts",
@@ -156,7 +163,7 @@ impl SettingsPane {
             Self::Assets => "动画与形象",
             Self::Physics => "抛掷手感",
             Self::Weights => "空闲动作权重",
-            Self::Texts => "状态文案",
+            Self::TextsVoice => "文案与语音",
             Self::Startup => "启动方式",
             Self::ZCode => "ZCode",
             Self::Fonts => "字体",
@@ -169,7 +176,8 @@ impl SettingsPane {
             Self::Assets => "🎭",
             Self::Physics => "🎯",
             Self::Weights => "🎲",
-            Self::Texts => "💬",
+            // 💬（U+1F4AC，Unicode 6.0）在 egui 自带 NotoEmoji 子集内有字形
+            Self::TextsVoice => "💬",
             // 🚀（U+1F680，Emoji 1.0）在 egui 自带 NotoEmoji 子集内有字形
             Self::Startup => "🚀",
             // 🧩（U+1F9E9，Emoji 11）不在 egui 自带 emoji 字体子集里，用 🔌 替代（字形有覆盖）
@@ -185,7 +193,8 @@ impl SettingsPane {
             "assets" => Some(Self::Assets),
             "physics" => Some(Self::Physics),
             "weights" => Some(Self::Weights),
-            "texts" => Some(Self::Texts),
+            // 合并前的旧分区名：截图自检等旧入口仍指到合并后的页
+            "texts-voice" | "texts" | "voice" => Some(Self::TextsVoice),
             "startup" => Some(Self::Startup),
             "zcode" => Some(Self::ZCode),
             "fonts" => Some(Self::Fonts),
@@ -219,6 +228,14 @@ pub enum Confirm {
     DeletePack {
         name: String,
     },
+    DeleteVoicePack {
+        name: String,
+    },
+    DeleteVoiceClip {
+        ty: String,
+        file: String,
+        label: String,
+    },
 }
 
 /// 设置窗 UI → 主循环的操作队列。回调里不碰 App 状态，只投递这里。
@@ -249,6 +266,40 @@ pub enum SettingsOp {
     CreateDesktopShortcut,
     /// 启动方式：删除桌面快捷方式。
     RemoveDesktopShortcut,
+    /// 语音分区「随便听一句」：随机播当前包里一条（无视 enabled 与最小间隔，按已保存音量）。
+    VoicePreview,
+    /// 语音分区：切换声音包（立即写完整 voice 段；空名 = 内置）。
+    VoiceApplyPack(String),
+    /// 语音分区：导入声音包（选文件夹，按类型子文件夹组织，导入即启用）。
+    VoiceImportPack,
+    /// 语音分区：新建空声音包（立即创建并启用）。
+    VoiceCreatePack {
+        name: String,
+    },
+    /// 语音分区：删除声音包（若删的是启用包则自动切回内置）。
+    VoiceDeletePack {
+        name: String,
+    },
+    /// 「文案与语音」分区：给某句台词从文件添加一条语音（选 mp3 → 拷入当前包该类型
+    /// 目录 → 草稿里记下关联，随底部「保存」落盘）。语音只从这个入口加——必须挂在
+    /// 台词行上，不存在「光加语音不设台词」。
+    VoiceAddClipForLine {
+        ty: String,
+        line: String,
+    },
+    /// 语音分区：试听某类型里的一段语音（builtin = 内置包；合并池里两处同名时以
+    /// 列表条目的来源为准，处理器对反向路径兜底）。
+    VoicePreviewClip {
+        ty: String,
+        file: String,
+        builtin: bool,
+    },
+    /// 语音分区：删除某类型里的一段语音。
+    VoiceDeleteClip {
+        ty: String,
+        file: String,
+        label: String,
+    },
     /// 关闭设置窗时记录外框左上角（屏幕 DIP），由主循环写进 state.json。
     SaveWindowPos(Position),
 }
@@ -275,7 +326,8 @@ impl SettingsShot {
     }
 }
 
-/// `ZCODE_PET_SETTINGS_PANE=<appearance|assets|physics|weights|texts|startup|zcode>`：打开即切到该分区。
+/// `ZCODE_PET_SETTINGS_PANE=<appearance|assets|physics|weights|texts-voice|startup|zcode>`：
+/// 打开即切到该分区（合并前的旧值 `texts` / `voice` 也认，指到合并后的页）。
 pub fn shot_pane_from_env() -> Option<SettingsPane> {
     std::env::var("ZCODE_PET_SETTINGS_PANE")
         .ok()
@@ -306,6 +358,15 @@ pub struct SettingsDraft {
     pub w_move: String,
     /// 7 档文案草稿，下标 = `WORK_STATES` 顺序（idle/thinking/working/result/waiting/error/done）。
     pub work_texts: [String; 7],
+    /// 台词→语音关联草稿（config `voiceLineBindings` 的镜像）：外层键 = 状态名，
+    /// 内层键 = 台词原文、值 = 片段文件名。与台词一起走底部「保存」落盘；collect_patch
+    /// 时按当前非空台词行剪枝（改了台词的关联自动失效，避免配置里攒死键）。
+    pub voice_bindings: VoiceLineBindings,
+    /// 停用的默认台词草稿（config `disabledDefaults.texts` 的镜像）：状态名 → 台词列表。
+    /// 默认句只停用不删（可再启用）；与台词一起走底部「保存」。
+    pub disabled_texts: BTreeMap<String, Vec<String>>,
+    /// 停用的内置语音草稿（config `disabledDefaults.clips` 的镜像）：状态名 → 片段名列表。
+    pub disabled_clips: BTreeMap<String, Vec<String>>,
     /// 当前编辑的文案档（保存/恢复默认后的重新回填不跳档，与原实现一致）。
     pub active_state: usize,
     pub zcode_exe: String,
@@ -313,6 +374,12 @@ pub struct SettingsDraft {
     pub font_pet: String,
     /// 设置页字体（fonts.settings）
     pub font_settings: String,
+    /// 语音播报（voice.enabled / volume / minIntervalMs / pack）
+    pub voice_enabled: bool,
+    pub voice_volume: String,
+    pub voice_interval: String,
+    /// 当前声音包（下拉立即生效，不经保存；这里只作镜像，让保存时 pack 不被抹掉）
+    pub voice_pack: String,
 }
 
 impl Default for SettingsDraft {
@@ -334,10 +401,17 @@ impl Default for SettingsDraft {
             w_turn: String::new(),
             w_move: String::new(),
             work_texts: Default::default(),
+            voice_bindings: Default::default(),
+            disabled_texts: Default::default(),
+            disabled_clips: Default::default(),
             active_state: 0,
             zcode_exe: String::new(),
             font_pet: crate::fonts::BUILTIN.into(),
             font_settings: crate::fonts::BUILTIN.into(),
+            voice_enabled: false,
+            voice_volume: String::new(),
+            voice_interval: String::new(),
+            voice_pack: String::new(),
         }
     }
 }
@@ -353,6 +427,10 @@ pub struct SettingsWindow {
     pub status_kind: StatusKind,
     pub dirty: bool,
     pub inventory: AssetsInventory,
+    /// 语音清单（打开/语音操作/保存后由主循环刷新）。
+    pub voice_inventory: VoiceInventory,
+    /// 「新建声音包」输入框草稿（立即生效操作，不走底部保存）
+    pub voice_new_pack: String,
     pub user_file: String,
     pub has_user_file: bool,
     pub confirm: Option<Confirm>,
@@ -368,6 +446,10 @@ pub struct SettingsWindow {
     logo_tried: bool,
     /// 系统已装字体列表（打开设置窗/点「刷新系统字体」时枚举一次，供字体下拉用）。
     pub system_fonts: Vec<crate::fonts::SystemFont>,
+    /// 内置默认台词表（主进程启动时从 assets/config.default.jsonc 注入，与配置无关）：
+    /// 台词行靠它区分「默认句（文案只读、语音固定，只停用不删）」与「用户新增句（可编辑
+    /// 文案/语音、可删）」。全空 = 区分不可用，退化成全部按用户句处理。
+    pub default_texts: [Vec<String>; 7],
     /// 程序化回填的帧里挡住 widget.changed() 误标 dirty（egui 的 TextEdit 在外部队缓冲
     /// 改写后的同一帧可能报 changed；回填只发生在一帧内，标志用完即清）。
     just_refilled: bool,
@@ -384,6 +466,8 @@ impl SettingsWindow {
             status_kind: StatusKind::None,
             dirty: false,
             inventory: AssetsInventory::default(),
+            voice_inventory: VoiceInventory::default(),
+            voice_new_pack: String::new(),
             user_file: user_file.display().to_string(),
             has_user_file: user_file.exists(),
             confirm: None,
@@ -394,8 +478,14 @@ impl SettingsWindow {
             logo_tex: None,
             logo_tried: false,
             system_fonts: Vec::new(),
+            default_texts: Default::default(),
             just_refilled: false,
         }
+    }
+
+    /// 主进程启动时注入内置默认台词表（只调用一次；见字段注释）。
+    pub fn set_default_texts(&mut self, texts: [Vec<String>; 7]) {
+        self.default_texts = texts;
     }
 
     /// 打开设置窗：回到首分区、清空状态、回填表单并刷新素材清单（原 openSettings + getSettings）。
@@ -438,9 +528,16 @@ impl SettingsWindow {
         for (i, w) in WORK_STATES.iter().enumerate() {
             d.work_texts[i] = texts_of(cfg, *w).join("\n");
         }
+        d.voice_bindings = cfg.voice_line_bindings.clone();
+        d.disabled_texts = cfg.disabled_defaults.texts.clone();
+        d.disabled_clips = cfg.disabled_defaults.clips.clone();
         d.zcode_exe = cfg.zcode_exe.clone();
         d.font_pet = cfg.fonts.pet.clone();
         d.font_settings = cfg.fonts.settings.clone();
+        d.voice_enabled = cfg.voice.enabled;
+        d.voice_volume = fmt_num(cfg.voice.volume as f64);
+        d.voice_interval = fmt_num(cfg.voice.min_interval_ms as f64);
+        d.voice_pack = cfg.voice.pack.clone();
         self.startup_with_zcode = cfg.startup.with_zcode;
         self.dirty = false;
         self.just_refilled = true;
@@ -449,6 +546,75 @@ impl SettingsWindow {
 
     pub fn refresh_inventory(&mut self, inventory: AssetsInventory) {
         self.inventory = inventory;
+    }
+
+    /// 刷新语音清单。声音包下拉是**立即生效**项（不经底部「保存」），当前包的唯一真相
+    /// 在清单里：这里顺带同步草稿 `voice_pack`，否则切包后点一次「保存」会把旧包名写回去。
+    pub fn refresh_voice_inventory(&mut self, inv: VoiceInventory) {
+        self.draft.voice_pack = inv.active_pack.clone();
+        self.voice_inventory = inv;
+    }
+
+    /// 「从文件添加语音」成功后的草稿回填：记下台词→片段关联并标脏（随底部「保存」落盘）。
+    pub fn bind_voice_line(&mut self, ty: &str, line: &str, clip: &str) {
+        self.draft
+            .voice_bindings
+            .entry(ty.to_string())
+            .or_default()
+            .insert(line.to_string(), clip.to_string());
+        self.mark_dirty();
+    }
+
+    /// 删语音时清掉草稿里指向该片段的关联（返回是否有改动，供状态栏提示）。
+    pub fn unbind_clip_references(&mut self, ty: &str, file: &str) -> bool {
+        let Some(m) = self.draft.voice_bindings.get_mut(ty) else {
+            return false;
+        };
+        let before = m.len();
+        m.retain(|_, v| v != file);
+        let changed = m.len() != before;
+        let now_empty = m.is_empty();
+        if now_empty {
+            // m 的借用已用完（NLL 到此结束），可以重新借来整表摘掉空状态
+            self.draft.voice_bindings.remove(ty);
+        }
+        changed
+    }
+
+    /// 启用一句停用的默认句：出停用表（返回是否有改动；回行列表由调用方拼，
+    /// 避免与界面上的行数组抢引用）。
+    pub fn enable_disabled_line(&mut self, ty: &str, line: &str) -> bool {
+        let Some(m) = self.draft.disabled_texts.get_mut(ty) else {
+            return false;
+        };
+        let before = m.len();
+        m.retain(|l| l != line);
+        let changed = m.len() != before;
+        let now_empty = m.is_empty();
+        if now_empty {
+            self.draft.disabled_texts.remove(ty);
+        }
+        changed
+    }
+
+    /// 某状态的停用默认句有效清单（去重、剔除已在启用行的）：显式停用表 +
+    /// 启用行里缺失的内置默认句。缺失项按「已停用」兜底——旧配置里被改掉/删掉的
+    /// 默认句仍在停用区列着、点「启用」就能找回来（默认句和它的预关联语音不会无声消失）。
+    fn effective_disabled_texts(&self, idx: usize, ty: &str, enabled: &HashSet<&str>) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(dis) = self.draft.disabled_texts.get(ty) {
+            for l in dis {
+                if !l.is_empty() && !enabled.contains(l.as_str()) && !out.contains(l) {
+                    out.push(l.clone());
+                }
+            }
+        }
+        for def in &self.default_texts[idx] {
+            if !def.is_empty() && !enabled.contains(def.as_str()) && !out.contains(def) {
+                out.push(def.clone());
+            }
+        }
+        out
     }
 
     pub fn set_status(&mut self, text: &str, kind: StatusKind) {
@@ -478,6 +644,54 @@ impl SettingsWindow {
                 .collect();
             work_texts.insert(w.as_str().to_string(), Value::Array(lines));
         }
+
+        // 台词→语音关联：只保留仍指向**当前台词行**（启用 ∪ 停用——停用只是不随机显示，
+        // 启用回来关联要还在）的条目；改台词/删行 = 关联失效，不往配置里攒死键；
+        // 片段名空串同样剔除——失配运行期本来就是回落随机。
+        // 停用集合取有效口径（含启用行里缺失的默认句）：默认句的预关联语音不能因为
+        // 旧配置里默认句缺失就被剪掉，启用回来时还要能对上。
+        let mut voice_bindings = Map::new();
+        let mut disabled_texts_out = Map::new();
+        for (i, w) in WORK_STATES.iter().enumerate() {
+            let saved_lines = non_empty_lines(&d.work_texts[i]);
+            let enabled: HashSet<&str> = saved_lines.iter().map(String::as_str).collect();
+            let stopped_list = self.effective_disabled_texts(i, w.as_str(), &enabled);
+            let stopped: HashSet<&str> = stopped_list.iter().map(String::as_str).collect();
+            if let Some(m) = d.voice_bindings.get(w.as_str()) {
+                let mut inner = Map::new();
+                for (line, clip) in m {
+                    let known = enabled.contains(line.as_str()) || stopped.contains(line.as_str());
+                    if known && !clip.is_empty() {
+                        inner.insert(line.clone(), Value::String(clip.clone()));
+                    }
+                }
+                if !inner.is_empty() {
+                    voice_bindings.insert(w.as_str().to_string(), Value::Object(inner));
+                }
+            }
+            // 停用台词清单：空状态不落键（已在启用行的由 effective_disabled_texts 剪掉）
+            if !stopped_list.is_empty() {
+                let kept: Vec<Value> = stopped_list.into_iter().map(Value::String).collect();
+                disabled_texts_out.insert(w.as_str().to_string(), Value::Array(kept));
+            }
+        }
+        let mut disabled_clips_out = Map::new();
+        for w in WORK_STATES.iter() {
+            let Some(dis) = d.disabled_clips.get(w.as_str()) else {
+                continue;
+            };
+            let kept: Vec<Value> = dis
+                .iter()
+                .filter(|c| !c.is_empty())
+                .map(|c| Value::String(c.clone()))
+                .collect();
+            if !kept.is_empty() {
+                disabled_clips_out.insert(w.as_str().to_string(), Value::Array(kept));
+            }
+        }
+        let mut disabled_defaults = Map::new();
+        disabled_defaults.insert("texts".into(), Value::Object(disabled_texts_out));
+        disabled_defaults.insert("clips".into(), Value::Object(disabled_clips_out));
 
         let mut position = Map::new();
         position.insert("corner".into(), Value::String(d.corner.clone()));
@@ -516,6 +730,8 @@ impl SettingsWindow {
         out.insert("physics".into(), Value::Object(physics));
         out.insert("animationWeights".into(), Value::Object(weights));
         out.insert("workStatusTexts".into(), Value::Object(work_texts));
+        out.insert("voiceLineBindings".into(), Value::Object(voice_bindings));
+        out.insert("disabledDefaults".into(), Value::Object(disabled_defaults));
         out.insert(
             "zcodeExe".into(),
             Value::String(d.zcode_exe.trim().to_string()),
@@ -524,6 +740,13 @@ impl SettingsWindow {
         fonts.insert("pet".into(), Value::String(d.font_pet.clone()));
         fonts.insert("settings".into(), Value::String(d.font_settings.clone()));
         out.insert("fonts".into(), Value::Object(fonts));
+        let mut voice = Map::new();
+        voice.insert("enabled".into(), Value::Bool(d.voice_enabled));
+        voice.insert("volume".into(), num_value(&d.voice_volume));
+        voice.insert("minIntervalMs".into(), num_value(&d.voice_interval));
+        // pack 由声音包下拉独占管理（立即生效）；整段替换语义下保存必须原样带过
+        voice.insert("pack".into(), Value::String(d.voice_pack.clone()));
+        out.insert("voice".into(), Value::Object(voice));
         out
     }
 }
@@ -907,7 +1130,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut SettingsWindow) {
                     SettingsPane::Assets => draw_assets(ui, state),
                     SettingsPane::Physics => draw_physics(ui, state, allow_dirty),
                     SettingsPane::Weights => draw_weights(ui, state, allow_dirty),
-                    SettingsPane::Texts => draw_texts(ui, state, allow_dirty),
+                    SettingsPane::TextsVoice => draw_texts_voice(ui, state, allow_dirty),
                     SettingsPane::Startup => draw_startup(ui, state),
                     SettingsPane::ZCode => draw_zcode(ui, state, allow_dirty),
                     SettingsPane::Fonts => draw_fonts(ui, state, allow_dirty),
@@ -1322,79 +1545,781 @@ fn draw_weights(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: bool
     });
 }
 
-// ---- 分区 5：状态文案（主从布局：档位列表 + 共享编辑框） ----
+// ---- 分区 5：文案与语音（台词逐行编辑 + 台词→语音关联；播报设置/声音包立即生效） ----
 
-fn draw_texts(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: bool) {
+/// 片段文件名 → 列表显示名（去掉 .mp3 后缀；内置包文件名 = 台词原文，用户加的 = 他起的名字）。
+fn clip_shown(file: &str) -> &str {
+    file.strip_suffix(".mp3").unwrap_or(file)
+}
+
+/// 默认句的固定语音标签：外观对齐「关联语音」下拉的选中态，但不可点、不可改绑
+/// （默认台词和它的语音固定，只能停用）。`dim` = 已停用 / 未关联的弱化样式。
+fn voice_fixed_label(ui: &mut egui::Ui, text: &str, dim: bool) {
+    egui::Frame::NONE
+        .fill(Color32::from_rgb(0xf1, 0xf1, 0xf7))
+        .stroke(Stroke::new(1.0, COLOR_LINE))
+        .corner_radius(6.0)
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(224.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(text)
+                        .size(12.0)
+                        .color(if dim { COLOR_DIM } else { COLOR_TEXT }),
+                )
+                .truncate(),
+            );
+        });
+}
+
+fn draw_texts_voice(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: bool) {
+    // 区块一：播报设置（开关 + 音量等参数，走底部「保存」）
     section(ui, |ui| {
-        heading(ui, "💬 状态文案");
-        hint(ui, "每行一句随机抽；{tool} / {error} 为占位符");
-        ui.add_space(6.0);
+        heading(ui, "💬 文案与语音");
+        hint(
+            ui,
+            "每个状态写几句台词，触发时随机抽一句显示；台词可以关联一条语音——说到这句就播它，没关联的从语音池里随机挑一条播。",
+        );
+        ui.add_space(8.0);
         let mut changed = false;
-        // 主从两栏都用固定宽度分配：横向布局里直接调用 `available_width()` 会把
-        // 左栏按钮撑到整行宽，把右栏编辑框顶出窗口（实测会裁在窗口右缘外）。
-        let total_w = ui.available_width();
-        let left_w = 185.0;
-        let right_w = (total_w - left_w - 12.0).max(180.0);
-        ui.horizontal_top(|ui| {
-            // 左列：7 档列表（句数徽标；空档标「空」，保存会被主逻辑拒）。
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, 0.0),
-                egui::Layout::top_down(egui::Align::LEFT),
-                |ui| {
-                    ui.set_width(left_w);
-                    let mut clicked: Option<usize> = None;
-                    for (i, w) in WORK_STATES.iter().enumerate() {
-                        let active = state.draft.active_state == i;
-                        let count = non_empty_lines(&state.draft.work_texts[i]).len();
-                        let count_text = if count > 0 {
-                            format!("{count} 句")
+        changed |= ui
+            .checkbox(
+                &mut state.draft.voice_enabled,
+                RichText::new("开启语音").size(13.0).strong(),
+            )
+            .changed();
+        changed |= num_row(ui, "音量", &mut state.draft.voice_volume, 96.0, Some("0 ~ 100"));
+        changed |= num_row(
+            ui,
+            "最短间隔（毫秒）",
+            &mut state.draft.voice_interval,
+            96.0,
+            Some("两次说话隔多久，0 = 不限制"),
+        );
+        note_changed(state, allow_dirty, changed);
+        hint(ui, "默认关闭。两次说话之间有最短间隔防连播；改了这里的设置要点底部「保存」再生效（「随便听一句」不受开关和间隔影响）。");
+        ui.add_space(4.0);
+        if ui.button(RichText::new("随便听一句").size(12.5)).clicked() {
+            state.ops.push(SettingsOp::VoicePreview);
+        }
+    });
+    ui.add_space(10.0);
+
+    // 区块二：声音包（立即生效，不经底部「保存」）
+    section(ui, |ui| {
+        heading(ui, "声音包");
+        let current = state.voice_inventory.active_pack.clone();
+        let packs = state.voice_inventory.packs.clone();
+        let builtin_packs = state.voice_inventory.builtin_packs.clone();
+        let current_builtin = current
+            .strip_prefix("builtin:")
+            .and_then(|id| builtin_packs.iter().find(|p| p.id == id))
+            .cloned();
+        let is_builtin_current = current.is_empty() || current.starts_with("builtin:");
+        let dangling = !current.is_empty()
+            && !is_builtin_current
+            && !packs.iter().any(|p| p.name == current);
+        let dangling_builtin = current.starts_with("builtin:") && current_builtin.is_none();
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("当前声音").size(13.0).strong());
+            let selected = if current.is_empty() {
+                format!("内置 · {DEFAULT_PACK_NAME}")
+            } else if let Some(b) = &current_builtin {
+                format!("内置 · {}", b.name)
+            } else if is_builtin_current {
+                format!("{current}（不存在）")
+            } else if dangling {
+                format!("{current}（目录不存在）")
+            } else {
+                current.clone()
+            };
+            let mut next: Option<String> = None;
+            egui::ComboBox::from_id_salt("voice-pack")
+                .selected_text(selected)
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    let default_label = format!(
+                        "内置 · {DEFAULT_PACK_NAME}（默认 · {} 条）",
+                        state.voice_inventory.default_count
+                    );
+                    if ui.selectable_label(current.is_empty(), default_label).clicked() {
+                        next = Some(String::new());
+                    }
+                    for b in &builtin_packs {
+                        let val = b.value();
+                        let tag = b.tag.trim();
+                        let label = if tag.is_empty() {
+                            format!("内置 · {}（{} 条）", b.name, b.count)
                         } else {
-                            "空".to_string()
+                            format!("内置 · {}（{} · {} 条）", b.name, tag, b.count)
                         };
-                        let text = if active {
-                            RichText::new(format!("{}   {}", state_label(*w), count_text))
-                                .color(COLOR_ACCENT_DEEP)
-                        } else {
-                            RichText::new(format!("{}   {}", state_label(*w), count_text))
-                        };
-                        let btn = egui::Button::new(text)
-                            .fill(if active {
-                                Color32::from_rgb(0xee, 0xea, 0xff)
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(Stroke::NONE)
-                            .corner_radius(8.0)
-                            .min_size(Vec2::new(left_w, 30.0));
-                        if ui.add(btn).clicked() {
-                            clicked = Some(i);
+                        if ui.selectable_label(current == val, label).clicked() {
+                            next = Some(val);
                         }
                     }
-                    if let Some(i) = clicked {
-                        state.draft.active_state = i;
+                    for p in &packs {
+                        if ui
+                            .selectable_label(current == p.name, format!("{}（{} 条）", p.name, p.count))
+                            .clicked()
+                        {
+                            next = Some(p.name.clone());
+                        }
                     }
-                },
+                    if dangling
+                        && ui
+                            .selectable_label(true, format!("{current}（目录不存在）"))
+                            .clicked()
+                    {
+                        next = Some(current.clone());
+                    }
+                    if dangling_builtin
+                        && ui
+                            .selectable_label(true, format!("{current}（不存在）"))
+                            .clicked()
+                    {
+                        next = Some(current.clone());
+                    }
+                });
+            if let Some(n) = next
+                && n != current
+            {
+                state.ops.push(SettingsOp::VoiceApplyPack(n));
+            }
+            if ui.button("导入声音包…").clicked() {
+                state.ops.push(SettingsOp::VoiceImportPack);
+            }
+            let del = egui::Button::new(RichText::new("删除声音包").color(COLOR_ERR));
+            if ui.add(del).clicked() {
+                if is_builtin_current {
+                    state.set_status("当前用的是内置声音，不能删除；先选一个自己的声音包再删", StatusKind::Err);
+                } else {
+                    state.confirm = Some(Confirm::DeleteVoicePack { name: current.clone() });
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("新建声音包").size(13.0).strong());
+            ui.add(
+                egui::TextEdit::singleline(&mut state.voice_new_pack)
+                    .desired_width(150.0)
+                    .hint_text("起个名字，比如：小狐酱"),
             );
+            let name = state.voice_new_pack.trim().to_string();
+            if ui.button("创建并启用").clicked() {
+                if name.is_empty() {
+                    state.set_status("先给声音包起个名字", StatusKind::Err);
+                } else {
+                    state.voice_new_pack.clear();
+                    state.ops.push(SettingsOp::VoiceCreatePack { name });
+                }
+            }
+        });
+        hint(ui, "内置 · 微甜 是默认女声；内置 · 高糖（夹子音）、内置 · 加辣（东北大姑娘）各自带一套专属台词，选中就整套换台词和语音；自己的声音包按状态分文件夹放语音，包里的语音会加到默认内置语音后面一起参与随机，删掉包就移除这些语音。内置语音不可删，只能停用（见下面语音池）。");
+    });
+    ui.add_space(10.0);
+
+    // 区块三：当前选中的是带专属台词的内置包 → 只读套件视图（整套台词 + 语音固定成对）
+    if let Some(pack) = state.voice_inventory.active_builtin.clone() {
+        draw_builtin_pack_texts(ui, state, &pack);
+        return;
+    }
+
+    // 区块三：台词逐行编辑 + 该档语音池（主从两栏；台词与关联走底部「保存」）
+    section(ui, |ui| {
+        hint(
+            ui,
+            "左边选状态，右边改台词：每行一句，触发时随机抽一句显示；「关联语音」里选中的那条，说到这句就播，没关联的台词从所有没停用的语音里随机挑一条。默认台词和它的语音是固定的、不能改，只能停用——想改就点「+ 添加一句」自己写一句。",
+        );
+        ui.add_space(6.0);
+        // 主从两栏都用固定宽度分配：横向布局里直接调用 `available_width()` 会把
+        // 左栏按钮撑到整行宽，把右栏控件顶出窗口（实测会裁在窗口右缘外）。
+        // 注意：横向布局里可用宽是无限的，`set_width` 只抬下限不约束换行——
+        // 长提示必须放在 horizontal 块外（见上），列内只放单行放得下的短句。
+        let total_w = ui.available_width();
+        let left_w = 185.0;
+        let right_w = (total_w - left_w - 12.0).max(320.0);
+        ui.horizontal_top(|ui| {
+            // 左列：7 档列表（「N 句」徽标；空档标「0 句」，保存会被主逻辑拒）
+            let line_counts = std::array::from_fn(|i| non_empty_lines(&state.draft.work_texts[i]).len());
+            draw_state_list(ui, state, left_w, line_counts);
             ui.add_space(12.0);
-            // 右：当前档共享编辑框（草稿全量保存，切档只换显示）。
+            // 右栏：当前档的台词行（文本 + 语音关联）与语音池。
             ui.allocate_ui_with_layout(
                 Vec2::new(right_w, 0.0),
                 egui::Layout::top_down(egui::Align::LEFT),
                 |ui| {
                     ui.set_width(right_w);
                     let idx = state.draft.active_state.min(WORK_STATES.len() - 1);
-                    ui.label(RichText::new(state_label(WORK_STATES[idx])).size(13.0).strong());
-                    let r = ui.add(
-                        egui::TextEdit::multiline(&mut state.draft.work_texts[idx])
-                            .desired_rows(14)
-                            .desired_width(right_w)
-                            .font(egui::TextStyle::Monospace),
+                    let w = WORK_STATES[idx];
+                    let ty = w.as_str();
+                    ui.label(
+                        RichText::new(format!("{}的台词", state_label(w)))
+                            .size(13.0)
+                            .strong(),
                     );
-                    changed = r.changed();
+                    ui.add_space(4.0);
+
+                    // 合并语音池（内置 ∪ 当前声音包，用户同名单名优先）与可编辑性；
+                    // 池按类型名查（清单里 pools 与 WORK_STATES 同序，但名字才是契约）。
+                    // enabled_clips = 没停用的部分（内置停用不进随机池，用户语音没有停用概念）
+                    let pool_clips: Vec<PoolClip> = state
+                        .voice_inventory
+                        .pools
+                        .iter()
+                        .find(|p| p.ty == ty)
+                        .map(|p| p.clips.clone())
+                        .unwrap_or_default();
+                    let clip_stopped = |c: &PoolClip| {
+                        c.builtin
+                            && state
+                                .draft
+                                .disabled_clips
+                                .get(ty)
+                                .map(|m| m.contains(&c.file))
+                                .unwrap_or(false)
+                    };
+                    let enabled_clips: Vec<PoolClip> =
+                        pool_clips.iter().filter(|c| !clip_stopped(c)).cloned().collect();
+                    let editable = state.voice_inventory.editable;
+                    // 停用清单取 owned（闭包只捕获数据不捕获 state，借用才不会跨过后面的
+                    // 可变操作）
+                    let disabled_here: Vec<String> =
+                        state.draft.disabled_clips.get(ty).cloned().unwrap_or_default();
+                    let clip_stopped = |c: &PoolClip| c.builtin && disabled_here.contains(&c.file);
+
+                    // 台词行（草稿存多行串，这里按行拆开逐行画；空行 = 没写完的行，不配语音）
+                    let mut lines: Vec<String> =
+                        state.draft.work_texts[idx].split('\n').map(str::to_string).collect();
+                    if lines.is_empty() {
+                        lines.push(String::new());
+                    }
+                    let mut changed = false;
+                    let mut bind_pick: Option<(usize, String)> = None;
+                    let mut bind_clear: Option<usize> = None;
+                    let mut add_clip_row: Option<usize> = None;
+                    let mut disable_row: Option<usize> = None;
+                    let mut delete_row: Option<usize> = None;
+                    let mut enable_line: Option<String> = None;
+                    // 两行式行布局：台词独占一行（整句可见、好编辑），下一行缩进排关联控件
+                    // （单行塞不下台词 + 四个控件，实测会把「删行」顶出窗口右缘）。
+                    // 默认句（文案出现在内置默认台词表里，同文本取本轮首个）只读：文案和
+                    // 语音都固定不可改，只能停用；用户新增句才可编辑、可改语音、可删。
+                    let mut default_claimed: Vec<String> = Vec::new();
+                    for (i, line) in lines.iter_mut().enumerate() {
+                        let pre_text = line.trim().to_string();
+                        let is_default_line = !pre_text.is_empty()
+                            && !default_claimed.contains(&pre_text)
+                            && state.default_texts[idx].contains(&pre_text);
+                        if is_default_line {
+                            default_claimed.push(pre_text);
+                            // 只读文案框：外观与可编辑行一致，但不能输入/选中
+                            ui.add(
+                                egui::TextEdit::singleline(line)
+                                    .desired_width(right_w - 8.0)
+                                    .interactive(false)
+                                    .text_color(COLOR_TEXT),
+                            );
+                        } else {
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(line)
+                                    .desired_width(right_w - 8.0)
+                                    .hint_text("一句台词"),
+                            );
+                            changed |= resp.changed();
+                        }
+                        let line_text = line.trim().to_string();
+                        if line_text.is_empty() {
+                            ui.add_space(6.0);
+                            continue;
+                        }
+                        if is_default_line {
+                            // 默认句：语音同样固定不可改绑（只展示 + 试听），只能停用
+                            let fixed_clip: Option<String> = state
+                                .draft
+                                .voice_bindings
+                                .get(ty)
+                                .and_then(|m| m.get(&line_text))
+                                .cloned();
+                            let fixed_enabled: Option<String> = fixed_clip
+                                .as_ref()
+                                .filter(|c| enabled_clips.iter().any(|p| p.file == **c))
+                                .cloned();
+                            let fixed_builtin = fixed_enabled
+                                .as_deref()
+                                .and_then(|f| pool_clips.iter().find(|c| c.file == *f))
+                                .map(|c| c.builtin)
+                                .unwrap_or(false);
+                            ui.horizontal(|ui| {
+                                ui.add_space(16.0);
+                                ui.label(RichText::new("默认").size(11.0).color(COLOR_DIM));
+                                if let Some(clip) = &fixed_enabled {
+                                    if ui.small_button("试听").clicked() {
+                                        state.ops.push(SettingsOp::VoicePreviewClip {
+                                            ty: ty.to_string(),
+                                            file: clip.clone(),
+                                            builtin: fixed_builtin,
+                                        });
+                                    }
+                                    voice_fixed_label(ui, clip_shown(clip), false);
+                                } else if let Some(clip) = &fixed_clip {
+                                    voice_fixed_label(
+                                        ui,
+                                        &format!("{}（已停用）", clip_shown(clip)),
+                                        true,
+                                    );
+                                } else {
+                                    voice_fixed_label(ui, "未关联语音", true);
+                                }
+                                if ui.small_button("停用").clicked() {
+                                    disable_row = Some(i);
+                                }
+                            });
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.add_space(16.0);
+                                if state.default_texts[idx].contains(&line_text) {
+                                    // 用户复制的重复行：文本与某条默认句逐字相同，语音绑定键
+                                    // 与默认句共用——这里不能改绑（否则等于绕开改默认句语音），
+                                    // 只展示固定语音 + 可删；把文字改成自己的就能正常选语音。
+                                    let fixed_clip: Option<String> = state
+                                        .draft
+                                        .voice_bindings
+                                        .get(ty)
+                                        .and_then(|m| m.get(&line_text))
+                                        .cloned();
+                                    let fixed_enabled: Option<String> = fixed_clip
+                                        .as_ref()
+                                        .filter(|c| enabled_clips.iter().any(|p| p.file == **c))
+                                        .cloned();
+                                    let fixed_builtin = fixed_enabled
+                                        .as_deref()
+                                        .and_then(|f| pool_clips.iter().find(|c| c.file == *f))
+                                        .map(|c| c.builtin)
+                                        .unwrap_or(false);
+                                    if let Some(clip) = &fixed_enabled {
+                                        if ui.small_button("试听").clicked() {
+                                            state.ops.push(SettingsOp::VoicePreviewClip {
+                                                ty: ty.to_string(),
+                                                file: clip.clone(),
+                                                builtin: fixed_builtin,
+                                            });
+                                        }
+                                        voice_fixed_label(ui, clip_shown(clip), false);
+                                    } else if let Some(clip) = &fixed_clip {
+                                        voice_fixed_label(
+                                            ui,
+                                            &format!("{}（已停用）", clip_shown(clip)),
+                                            true,
+                                        );
+                                    } else {
+                                        voice_fixed_label(ui, "未关联语音", true);
+                                    }
+                                } else {
+                                    // 克隆再画：borrow 到 state 的引用不能活着跨过 ops.push（&mut）。
+                                    // 关联只认**没停用**的合并池片段——停用的不进随机池，也不可关联
+                                    let bound: Option<String> = state
+                                        .draft
+                                        .voice_bindings
+                                        .get(ty)
+                                        .and_then(|m| m.get(&line_text))
+                                        .filter(|c| enabled_clips.iter().any(|p| p.file.as_str() == **c))
+                                        .cloned();
+                                    let bound_builtin = bound
+                                        .as_deref()
+                                        .and_then(|f| pool_clips.iter().find(|c| c.file == *f))
+                                        .map(|c| c.builtin)
+                                        .unwrap_or(false);
+                                    if bound.is_some()
+                                        && ui.small_button("试听").clicked()
+                                    {
+                                        state.ops.push(SettingsOp::VoicePreviewClip {
+                                            ty: ty.to_string(),
+                                            file: bound.clone().unwrap(),
+                                            builtin: bound_builtin,
+                                        });
+                                    }
+                                    egui::ComboBox::from_id_salt(format!("voice-bind-{idx}-{i}"))
+                                        .selected_text(
+                                            bound.as_deref().map(clip_shown).unwrap_or("关联语音…"),
+                                        )
+                                        .width(240.0)
+                                        .show_ui(ui, |ui| {
+                                            if bound.is_some()
+                                                && ui
+                                                    .selectable_label(false, "（不关联，随机播）")
+                                                    .clicked()
+                                            {
+                                                bind_clear = Some(i);
+                                            }
+                                            for clip in &enabled_clips {
+                                                let label = if clip.builtin {
+                                                    format!("内置 · {}", clip_shown(&clip.file))
+                                                } else {
+                                                    clip_shown(&clip.file).to_string()
+                                                };
+                                                if ui
+                                                    .selectable_label(
+                                                        bound.as_deref() == Some(clip.file.as_str()),
+                                                        label,
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    bind_pick = Some((i, clip.file.clone()));
+                                                }
+                                            }
+                                            if editable && ui.selectable_label(false, "从文件添加…").clicked() {
+                                                add_clip_row = Some(i);
+                                            }
+                                            if enabled_clips.is_empty() {
+                                                ui.label(
+                                                    RichText::new(if editable {
+                                                        "（这个状态还没有语音，选「从文件添加…」）"
+                                                    } else {
+                                                        "（当前声音包这个状态没有语音）"
+                                                    })
+                                                    .size(11.5)
+                                                    .color(COLOR_DIM),
+                                                );
+                                            }
+                                        });
+                                }
+                                if ui
+                                    .small_button(RichText::new("删行").color(COLOR_ERR))
+                                    .clicked()
+                                {
+                                    delete_row = Some(i);
+                                }
+                            });
+                        }
+                        ui.add_space(4.0);
+                    }
+                    // 行级操作落回草稿（绑定按**当前行文本**记键：改了字再关联，跟着新句子走）
+                    let row_line = |row: usize, lines: &[String]| -> Option<String> {
+                        lines.get(row).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+                    };
+                    if let Some((row, clip)) = bind_pick
+                        && let Some(line_text) = row_line(row, &lines)
+                    {
+                        state
+                            .draft
+                            .voice_bindings
+                            .entry(ty.to_string())
+                            .or_default()
+                            .insert(line_text, clip);
+                        changed = true;
+                    }
+                    if let Some(row) = bind_clear
+                        && let Some(line_text) = row_line(row, &lines)
+                        && let Some(m) = state.draft.voice_bindings.get_mut(ty)
+                    {
+                        m.remove(&line_text);
+                        if m.is_empty() {
+                            state.draft.voice_bindings.remove(ty);
+                        }
+                        changed = true;
+                    }
+                    if let Some(row) = add_clip_row
+                        && let Some(line_text) = row_line(row, &lines)
+                    {
+                        state.ops.push(SettingsOp::VoiceAddClipForLine {
+                            ty: ty.to_string(),
+                            line: line_text,
+                        });
+                    }
+                    if let Some(row) = disable_row
+                        && let Some(line_text) = row_line(row, &lines)
+                    {
+                        let list = state.draft.disabled_texts.entry(ty.to_string()).or_default();
+                        if !list.contains(&line_text) {
+                            list.push(line_text);
+                        }
+                        lines.remove(row);
+                        changed = true;
+                    }
+                    if let Some(row) = delete_row {
+                        lines.remove(row);
+                        changed = true;
+                    }
+                    if ui.button("+ 添加一句").clicked() {
+                        lines.push(String::new());
+                        changed = true;
+                    }
+                    // 已停用的默认句（含启用行里缺失的默认句——旧配置被改掉的原句也在这里
+                    // 兜底列出）：不参与随机显示，点「启用」回行列表（内容一直都在）
+                    let enabled_set: HashSet<&str> =
+                        lines.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+                    let stopped_lines = state.effective_disabled_texts(idx, ty, &enabled_set);
+                    drop(enabled_set);
+                    if !stopped_lines.is_empty() {
+                        ui.add_space(2.0);
+                        for text in &stopped_lines {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{text}（已停用，不再随机显示）"))
+                                            .size(12.0)
+                                            .color(COLOR_DIM),
+                                    )
+                                    .truncate(),
+                                );
+                                if ui.small_button("启用").clicked() {
+                                    enable_line = Some(text.clone());
+                                }
+                            });
+                        }
+                    }
+                    if let Some(text) = enable_line {
+                        state.enable_disabled_line(ty, &text);
+                        if !lines.iter().any(|l| l.trim() == text) {
+                            lines.push(text);
+                        }
+                        changed = true;
+                    }
+                    state.draft.work_texts[idx] = lines.join("\n");
+                    note_changed(state, allow_dirty, changed);
+
+                    // 未关联语音：只列**没被任何台词关联**的片段（关联了的在台词行里管，
+                    // 不再重复列一遍——出厂全关联时这块整个不出现）。未关联的也是随机池
+                    // 的一部分：未关联台词从「全部没停用的语音」里随机，这里只管看和管
+                    // 理散片（内置的停用、自己传的删）。
+                    let bound_files: std::collections::HashSet<&str> = state
+                        .draft
+                        .voice_bindings
+                        .get(ty)
+                        .map(|m| m.values().map(String::as_str).collect())
+                        .unwrap_or_default();
+                    let unbound: Vec<&PoolClip> = enabled_clips
+                        .iter()
+                        .filter(|c| !bound_files.contains(c.file.as_str()))
+                        .collect();
+                    if !unbound.is_empty() {
+                        ui.add_space(8.0);
+                        divider(ui);
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!("未关联语音（{} 条）", unbound.len()))
+                                .size(13.0)
+                                .strong(),
+                        );
+                        hint(ui, "没被台词关联的语音；未关联的台词会从所有没停用的语音里随机挑一条播。内置的只能停用，你自己传的能删。");
+                        let mut disable_clip: Option<String> = None;
+                        for clip in &unbound {
+                            ui.horizontal(|ui| {
+                                if clip.builtin {
+                                    ui.label(RichText::new("内置").size(11.0).color(COLOR_DIM));
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(clip_shown(&clip.file)).size(12.0),
+                                    )
+                                    .truncate(),
+                                );
+                                if ui.small_button("试听").clicked() {
+                                    state.ops.push(SettingsOp::VoicePreviewClip {
+                                        ty: ty.to_string(),
+                                        file: clip.file.clone(),
+                                        builtin: clip.builtin,
+                                    });
+                                }
+                                if clip.builtin {
+                                    if ui.small_button("停用").clicked() {
+                                        disable_clip = Some(clip.file.clone());
+                                    }
+                                } else if editable
+                                    && ui
+                                        .small_button(RichText::new("删除").color(COLOR_ERR))
+                                        .clicked()
+                                {
+                                    state.confirm = Some(Confirm::DeleteVoiceClip {
+                                        ty: ty.to_string(),
+                                        file: clip.file.clone(),
+                                        label: state_label(w).to_string(),
+                                    });
+                                }
+                            });
+                        }
+                        if let Some(f) = disable_clip {
+                            let list =
+                                state.draft.disabled_clips.entry(ty.to_string()).or_default();
+                            if !list.contains(&f) {
+                                list.push(f);
+                            }
+                            note_changed(state, allow_dirty, true);
+                        }
+                        if !editable {
+                            ui.add_space(2.0);
+                            hint(ui, "内置语音只能停用不能删；想删自己上传的，先在上方选中你的声音包。");
+                        }
+                    }
+                    // 已停用的内置语音：点「启用」回到随机池（内容一直在内置包里，删不掉）
+                    let mut enable_clip: Option<String> = None;
+                    let stopped_clips: Vec<&PoolClip> =
+                        pool_clips.iter().filter(|c| clip_stopped(c)).collect();
+                    if !stopped_clips.is_empty() {
+                        ui.add_space(2.0);
+                        for clip in &stopped_clips {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("内置").size(11.0).color(COLOR_DIM));
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{}（已停用）", clip_shown(&clip.file)))
+                                            .size(12.0)
+                                            .color(COLOR_DIM),
+                                    )
+                                    .truncate(),
+                                );
+                                if ui.small_button("试听").clicked() {
+                                    state.ops.push(SettingsOp::VoicePreviewClip {
+                                        ty: ty.to_string(),
+                                        file: clip.file.clone(),
+                                        builtin: true,
+                                    });
+                                }
+                                if ui.small_button("启用").clicked() {
+                                    enable_clip = Some(clip.file.clone());
+                                }
+                            });
+                        }
+                    }
+                    if let Some(f) = enable_clip {
+                        if let Some(m) = state.draft.disabled_clips.get_mut(ty) {
+                            m.retain(|c| c != &f);
+                            if m.is_empty() {
+                                state.draft.disabled_clips.remove(ty);
+                            }
+                        }
+                        note_changed(state, allow_dirty, true);
+                    }
+                    if enabled_clips.is_empty() && stopped_clips.is_empty() {
+                        ui.add_space(4.0);
+                        hint(
+                            ui,
+                            if editable {
+                                "这个状态还没有语音：在某句台词的「关联语音」里选「从文件添加…」。"
+                            } else {
+                                "这个状态还没有语音：选一个自己的声音包（或新建一个）再添加。"
+                            },
+                        );
+                    }
                 },
             );
         });
-        note_changed(state, allow_dirty, changed);
+    });
+}
+
+/// 带专属台词的内置包（高糖 / 加辣）：只读套件视图——台词与语音固定成对
+/// （片段文件名 = 台词原文 + .mp3），只提供试听；想改台词/语音请切回默认内置或自己的
+/// 声音包。不碰草稿、不标脏（这套内容只读）。
+/// 「文案与语音」左栏：7 档状态列表（状态名 + 句数），点一行切到该档。
+/// 编辑视图与只读套件视图共用这一份——两处曾各复制一份，显示口径分叉过（一边带段数）。
+fn draw_state_list(ui: &mut egui::Ui, state: &mut SettingsWindow, left_w: f32, line_counts: [usize; 7]) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(left_w, 0.0),
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            ui.set_width(left_w);
+            for (i, w) in WORK_STATES.iter().enumerate() {
+                let active = state.draft.active_state == i;
+                let text = RichText::new(format!("{}   {} 句", state_label(*w), line_counts[i]));
+                let text = if active {
+                    text.color(COLOR_ACCENT_DEEP)
+                } else {
+                    text
+                };
+                let btn = egui::Button::new(text)
+                    .fill(if active {
+                        Color32::from_rgb(0xee, 0xea, 0xff)
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(8.0)
+                    .min_size(Vec2::new(left_w, 30.0));
+                if ui.add(btn).clicked() {
+                    state.draft.active_state = i;
+                }
+            }
+        },
+    );
+}
+
+fn draw_builtin_pack_texts(ui: &mut egui::Ui, state: &mut SettingsWindow, pack: &ActiveBuiltinPack) {
+    section(ui, |ui| {
+        heading(ui, &format!("💬 内置 · {}的自带台词", pack.name));
+        let intro = if pack.desc.trim().is_empty() {
+            format!("「{}」这套内置声音自带专属台词和语音", pack.name)
+        } else {
+            pack.desc.trim().to_string()
+        };
+        hint(
+            ui,
+            &format!(
+                "{intro}。台词与语音固定成对（只读）。想自己写台词、换语音或停用某句，请先在上方切回「内置 · {DEFAULT_PACK_NAME}」或选一个自己的声音包。"
+            ),
+        );
+        ui.add_space(6.0);
+        let total_w = ui.available_width();
+        let left_w = 185.0;
+        let right_w = (total_w - left_w - 12.0).max(320.0);
+        ui.horizontal_top(|ui| {
+            draw_state_list(ui, state, left_w, std::array::from_fn(|i| pack.texts[i].len()));
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(right_w, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ui.set_width(right_w);
+                    let idx = state.draft.active_state.min(WORK_STATES.len() - 1);
+                    let w = WORK_STATES[idx];
+                    let ty = w.as_str();
+                    ui.label(
+                        RichText::new(format!("{}的台词", state_label(w)))
+                            .size(13.0)
+                            .strong(),
+                    );
+                    ui.add_space(4.0);
+                    for text in &pack.texts[idx] {
+                        let mut shown = text.clone();
+                        ui.add(
+                            egui::TextEdit::singleline(&mut shown)
+                                .desired_width(right_w - 8.0)
+                                .interactive(false)
+                                .text_color(COLOR_TEXT),
+                        );
+                        let file = zcode_pet_core::voice_pack::clip_file_name(text);
+                        let has_clip = state
+                            .voice_inventory
+                            .pools
+                            .iter()
+                            .find(|p| p.ty == ty)
+                            .map(|p| p.clips.iter().any(|c| c.file == file))
+                            .unwrap_or(false);
+                        ui.horizontal(|ui| {
+                            ui.add_space(16.0);
+                            ui.label(RichText::new("自带").size(11.0).color(COLOR_DIM));
+                            if has_clip {
+                                if ui.small_button("试听").clicked() {
+                                    state.ops.push(SettingsOp::VoicePreviewClip {
+                                        ty: ty.to_string(),
+                                        file: file.clone(),
+                                        builtin: true,
+                                    });
+                                }
+                                voice_fixed_label(ui, clip_shown(&file), false);
+                            } else {
+                                voice_fixed_label(ui, "语音缺失", true);
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                    ui.add_space(2.0);
+                    hint(ui, "试听按已保存的音量播放；开关与音量在上面的播报设置里改。");
+                },
+            );
+        });
     });
 }
 
@@ -1631,6 +2556,14 @@ fn draw_confirm(ctx: &Context, state: &mut SettingsWindow) {
             format!("删除套件「{name}」的全部素材？删除后回落内置形象。"),
             "删除套件",
         ),
+        Confirm::DeleteVoicePack { name } => (
+            format!("删除声音包「{name}」的全部语音？删除后回落内置语音包。"),
+            "删除声音包",
+        ),
+        Confirm::DeleteVoiceClip { file, label, .. } => (
+            format!("删除「{label}」里的「{file}」？删掉后这个类型就少一条语音。"),
+            "删除",
+        ),
     };
     let mut accept = false;
     let mut cancel = false;
@@ -1668,6 +2601,16 @@ fn draw_confirm(ctx: &Context, state: &mut SettingsWindow) {
                 shown,
             }),
             Confirm::DeletePack { name } => state.ops.push(SettingsOp::DeletePack { name }),
+            Confirm::DeleteVoicePack { name } => {
+                state.ops.push(SettingsOp::VoiceDeletePack { name });
+            }
+            Confirm::DeleteVoiceClip { ty, file, label } => {
+                state.ops.push(SettingsOp::VoiceDeleteClip {
+                    ty: ty.clone(),
+                    file: file.clone(),
+                    label: label.clone(),
+                });
+            }
         }
     } else if cancel {
         state.confirm = None;
@@ -1732,11 +2675,22 @@ mod tests {
         w.fill_from_config(&cfg);
         let patch = w.collect_patch();
         let next = build_user_config(Some(&patch), None).expect("默认配置的 patch 必须合法");
-        assert_eq!(next.len(), 8, "表单管理字段：pet/tokenSpeed/performance/physics/animationWeights/workStatusTexts/zcodeExe/fonts");
+        assert_eq!(next.len(), 11, "表单管理字段：pet/tokenSpeed/performance/physics/animationWeights/workStatusTexts/voiceLineBindings/disabledDefaults/zcodeExe/fonts/voice");
         assert!(next.contains_key("pet"));
         assert!(next.contains_key("performance"));
         assert!(next.contains_key("workStatusTexts"));
+        assert!(next.contains_key("voiceLineBindings"));
+        assert!(next.contains_key("disabledDefaults"));
         assert!(next.contains_key("fonts"));
+        assert!(next.contains_key("voice"));
+        assert_eq!(next["voice"]["enabled"], false);
+        // 出厂预关联随默认回填进 patch：thinking 三句都指到同名 mp3
+        let thinking = &next["voiceLineBindings"]["thinking"];
+        assert_eq!(
+            thinking["正在把你的需求翻译成人话"],
+            "正在把你的需求翻译成人话.mp3"
+        );
+        assert_eq!(thinking.as_object().unwrap().len(), cfg.work_status_texts.thinking.len());
         assert_eq!(next["fonts"]["pet"], "builtin");
         assert_eq!(next["fonts"]["settings"], "builtin");
         assert!(!next.contains_key("animations"), "animations 由主逻辑从磁盘透传，不在 patch 里");
@@ -1848,21 +2802,24 @@ mod tests {
         let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"), PathBuf::from("C:/tmp/logo-glm.png"));
         w.fill_from_config(&cfg);
         w.draft.active_state = 3;
-        w.pane = SettingsPane::Texts;
+        w.pane = SettingsPane::TextsVoice;
         w.fill_from_config(&cfg);
         assert_eq!(w.draft.active_state, 3, "重新回填不跳档");
-        assert_eq!(w.pane, SettingsPane::Texts);
+        assert_eq!(w.pane, SettingsPane::TextsVoice);
     }
 
     #[test]
     fn 分区_id_与_shot_环境值互逆() {
-        assert_eq!(SettingsPane::ALL.len(), 7, "左侧导航 7 个分区（ZCode 页已隐藏）");
+        assert_eq!(SettingsPane::ALL.len(), 7, "左侧导航 7 个分区（文案与语音合并为一页；ZCode 页已隐藏）");
         assert!(!SettingsPane::ALL.contains(&SettingsPane::ZCode), "ZCode 页不进导航");
         assert_eq!(
             SettingsPane::from_id("zcode"),
             Some(SettingsPane::ZCode),
             "隐藏页保留 ZCODE_PET_SETTINGS_PANE 自检入口"
         );
+        // 合并前的旧分区名仍指向合并后的页（旧截图自检入口不断）
+        assert_eq!(SettingsPane::from_id("texts"), Some(SettingsPane::TextsVoice));
+        assert_eq!(SettingsPane::from_id("voice"), Some(SettingsPane::TextsVoice));
         for p in SettingsPane::ALL {
             assert_eq!(SettingsPane::from_id(p.id()), Some(p));
         }
@@ -1872,6 +2829,186 @@ mod tests {
             // corner_label 的 id 集合与 config 校验的合法值同源
             assert!(["top-left", "top-right", "bottom-left", "bottom-right"].contains(&id));
         }
+    }
+
+    #[test]
+    fn 切换声音包后保存不回退_清单刷新同步草稿() {
+        let cfg = load_default_cfg();
+        let mut w = SettingsWindow::new(
+            None,
+            PathBuf::from("C:/tmp/config.jsonc"),
+            PathBuf::from("C:/tmp/logo-glm.png"),
+        );
+        w.fill_from_config(&cfg);
+        assert_eq!(w.collect_patch()["voice"]["pack"], "");
+        // 声音包下拉是立即生效项：切包只刷新语音清单、不走 fill_from_config——草稿必须跟着，
+        // 否则之后点一次「保存」就把旧包名写回去
+        let inv = VoiceInventory {
+            active_pack: "builtin:clip".into(),
+            ..Default::default()
+        };
+        w.refresh_voice_inventory(inv);
+        assert_eq!(w.draft.voice_pack, "builtin:clip");
+        let next = w.collect_patch();
+        assert_eq!(next["voice"]["pack"], "builtin:clip");
+        assert!(build_user_config(Some(&next), None).is_some(), "切包后的 patch 仍须合法");
+        // 保存/恢复默认后按配置回填 + 刷新，两者一致
+        w.fill_from_config(&cfg);
+        w.refresh_voice_inventory(VoiceInventory::default());
+        assert_eq!(w.collect_patch()["voice"]["pack"], "");
+    }
+
+    #[test]
+    fn 关联表随台词剪枝_改台词删行后死键不落盘() {
+        let cfg = load_default_cfg();
+        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"), PathBuf::from("C:/tmp/logo-glm.png"));
+        w.fill_from_config(&cfg);
+        // 改掉 thinking 的第一句 → 它的预关联失效（剪掉），其余保留
+        let mut lines: Vec<String> = w.draft.work_texts[1].split('\n').map(str::to_string).collect();
+        lines[0] = "换成新台词了".into();
+        w.draft.work_texts[1] = lines.join("\n");
+        let patch = w.collect_patch();
+        let next = build_user_config(Some(&patch), None).expect("合法");
+        let thinking = next["voiceLineBindings"]["thinking"].as_object().unwrap();
+        assert!(!thinking.contains_key("让我想想办法……马上就来了"), "改掉的台词关联要剪掉");
+        assert!(thinking.contains_key("正在把你的需求翻译成人话"), "没改的台词关联保留");
+        // 给新台词补一条关联 → 随保存落盘
+        let mut w2 = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"), PathBuf::from("C:/tmp/logo-glm.png"));
+        w2.fill_from_config(&cfg);
+        w2.bind_voice_line("thinking", "让我想想办法……马上就来了", "我的录音.mp3");
+        let patch2 = w2.collect_patch();
+        let next2 = build_user_config(Some(&patch2), None).expect("合法");
+        assert_eq!(
+            next2["voiceLineBindings"]["thinking"]["让我想想办法……马上就来了"],
+            "我的录音.mp3"
+        );
+        // 删语音时清引用：草稿里的关联被 unbind_clip_references 摘除
+        assert!(w2.unbind_clip_references("thinking", "我的录音.mp3"));
+        assert!(!w2.unbind_clip_references("thinking", "我的录音.mp3"), "重复清返回 false");
+        let patch3 = w2.collect_patch();
+        let next3 = build_user_config(Some(&patch3), None).expect("合法");
+        assert!(
+            !next3["voiceLineBindings"]["thinking"]
+                .as_object()
+                .unwrap()
+                .contains_key("让我想想办法……马上就来了")
+        );
+    }
+
+    #[test]
+    fn 停用默认句_移出文案池进停用表_关联保住_启用回行() {
+        let cfg = load_default_cfg();
+        let mut w = SettingsWindow::new(None, PathBuf::from("C:/tmp/config.jsonc"), PathBuf::from("C:/tmp/logo-glm.png"));
+        w.fill_from_config(&cfg);
+        // 停用 idle 第 2 句（默认句）：移出行列表进停用表
+        let line = "今天也要加油鸭，我一直都在哦".to_string();
+        let mut lines: Vec<String> = w.draft.work_texts[0].split('\n').map(str::to_string).collect();
+        lines.retain(|l| l.trim() != line);
+        w.draft.work_texts[0] = lines.join("\n");
+        w.draft
+            .disabled_texts
+            .entry("idle".to_string())
+            .or_default()
+            .push(line.clone());
+        let patch = w.collect_patch();
+        let next = build_user_config(Some(&patch), None).expect("合法");
+        let idle = next["workStatusTexts"]["idle"].as_array().unwrap();
+        assert_eq!(
+            idle.len(),
+            cfg.work_status_texts.idle.len() - 1,
+            "停用的句子从文案池移除"
+        );
+        assert!(!idle.contains(&json!(line)));
+        assert_eq!(
+            next["disabledDefaults"]["texts"]["idle"],
+            json!([line]),
+            "停用清单落盘"
+        );
+        assert!(
+            !next["disabledDefaults"]["clips"].as_object().unwrap().contains_key("idle"),
+            "没停用语音就不落 clips 键"
+        );
+        // 启用：出停用表、回行列表（回行由界面拼，这里同步补上）
+        assert!(w.enable_disabled_line("idle", &line));
+        let mut lines2: Vec<String> = w.draft.work_texts[0].split('\n').map(str::to_string).collect();
+        lines2.push(line.clone());
+        w.draft.work_texts[0] = lines2.join("\n");
+        let patch2 = w.collect_patch();
+        let next2 = build_user_config(Some(&patch2), None).expect("合法");
+        assert!(next2["disabledDefaults"]["texts"].as_object().unwrap().get("idle").is_none());
+        assert!(next2["workStatusTexts"]["idle"].as_array().unwrap().contains(&json!(line)));
+    }
+
+    #[test]
+    fn 缺失默认句按已停用兜底_语音绑定保留_停用清单落盘() {
+        let cfg = load_default_cfg();
+        let mut w = SettingsWindow::new(
+            None,
+            PathBuf::from("C:/tmp/config.jsonc"),
+            PathBuf::from("C:/tmp/logo-glm.png"),
+        );
+        let dt = &cfg.work_status_texts;
+        w.set_default_texts([
+            dt.idle.clone(),
+            dt.thinking.clone(),
+            dt.working.clone(),
+            dt.result.clone(),
+            dt.waiting.clone(),
+            dt.error.clone(),
+            dt.done.clone(),
+        ]);
+        w.fill_from_config(&cfg);
+        let original = "我在这儿蹲着呢，有事随时喊我".to_string();
+        // 模拟旧配置：idle 第一句默认被改成了用户自己的句子（原句在启用行里缺失）
+        let mut lines: Vec<String> =
+            w.draft.work_texts[0].split('\n').map(str::to_string).collect();
+        lines[0] = "改成自己的句子了".into();
+        w.draft.work_texts[0] = lines.join("\n");
+        let saved = non_empty_lines(&w.draft.work_texts[0]);
+        let enabled: HashSet<&str> = saved.iter().map(String::as_str).collect();
+        let stopped = w.effective_disabled_texts(0, "idle", &enabled);
+        assert!(stopped.contains(&original), "缺失的默认句要按已停用兜底列出");
+        assert!(
+            !stopped.contains(&"今天也要加油鸭，我一直都在哦".to_string()),
+            "仍在启用行的默认句不算停用"
+        );
+        let patch = w.collect_patch();
+        let next = build_user_config(Some(&patch), None).expect("合法");
+        assert!(
+            next["disabledDefaults"]["texts"]["idle"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(original)),
+            "缺失默认句写进停用清单落盘"
+        );
+        assert_eq!(
+            next["voiceLineBindings"]["idle"][&original],
+            "我在这儿蹲着呢，有事随时喊我.mp3",
+            "默认句的预关联语音不能因旧配置里默认句缺失被剪掉"
+        );
+        // 默认句全启用（未改动）时停用清单为空、不落键
+        let cfg2 = load_default_cfg();
+        let mut w2 = SettingsWindow::new(
+            None,
+            PathBuf::from("C:/tmp/config.jsonc"),
+            PathBuf::from("C:/tmp/logo-glm.png"),
+        );
+        let dt2 = &cfg2.work_status_texts;
+        w2.set_default_texts([
+            dt2.idle.clone(),
+            dt2.thinking.clone(),
+            dt2.working.clone(),
+            dt2.result.clone(),
+            dt2.waiting.clone(),
+            dt2.error.clone(),
+            dt2.done.clone(),
+        ]);
+        w2.fill_from_config(&cfg2);
+        let patch2 = w2.collect_patch();
+        assert!(
+            patch2["disabledDefaults"]["texts"].as_object().unwrap().is_empty(),
+            "默认句全启用时停用清单应为空"
+        );
     }
 
     #[test]

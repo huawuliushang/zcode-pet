@@ -198,6 +198,8 @@ pub fn run(out_parent_arg: Option<&str>) -> i32 {
         (root.join("assets").join("icon.ico"), assets.join("icon.ico")),
         (root.join("assets").join("webm"), assets.join("webm")),
         (root.join("assets").join("ffmpeg"), assets.join("ffmpeg")),
+        // 台词语音包（预合成随仓库提交；缺包时硬失败——语音功能开着会整包静音，不能悄悄少发）
+        (root.join("assets").join("voice"), assets.join("voice")),
     ] {
         let r = if src.is_dir() { copy_tree(&src, &dst) } else { std::fs::copy(&src, &dst).map(|_| ()) };
         if let Err(e) = r {

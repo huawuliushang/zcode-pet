@@ -10,11 +10,13 @@
 //! 为什么放 core：主逻辑（读盘/合并/写盘/设置页）与渲染层（消费动画池/物理/文案）
 //! 都要认同一份类型与校验规则；本文件是纯函数。读盘/写盘的壳在主程序侧。
 
+use std::collections::BTreeMap;
+
 use crate::motion::Corner;
 use crate::constants::DEFAULT_PET_SIZE;
 use crate::physics::PhysicsParams;
 use crate::pickers::RollWeights;
-use crate::types::WORK_STATES;
+use crate::types::{WorkState, WORK_STATES};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -94,6 +96,21 @@ pub struct WorkStatusTexts {
     pub done: Vec<String>,
 }
 
+impl WorkStatusTexts {
+    /// 某一档的台词。各处「按 WORK_STATES 顺序取 7 档」都走这里，不再各写一份硬编码顺序。
+    pub fn of(&self, w: WorkState) -> &[String] {
+        match w {
+            WorkState::Idle => &self.idle,
+            WorkState::Thinking => &self.thinking,
+            WorkState::Working => &self.working,
+            WorkState::Result => &self.result,
+            WorkState::Waiting => &self.waiting,
+            WorkState::Error => &self.error,
+            WorkState::Done => &self.done,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenSpeedConfig {
     pub enabled: bool,
@@ -151,6 +168,40 @@ impl Default for FontsConfig {
     }
 }
 
+/// 语音段：按状态类型组织的语音池播报（预合成 assets/voice/ 随包分发，运行期零 TTS）。
+/// 目录模型：assets/voice/<内置包 id>/<状态类型>/*.mp3（内置包，id 见 packs.json）、
+/// <userData>/voices/<包名>/<状态类型>/*.mp3（用户包）；类型 = WORK_STATES 的 as_str。
+/// 选中带专属台词的内置包（packs.json，如高糖 夹子音 / 加辣 东北大姑娘）时整套换台词 + 语音；
+/// 默认内置包 / 用户包仍是语音与台词文案**完全解耦**（靠 voiceLineBindings 显式关联）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VoiceConfig {
+    /// 总开关。默认**关**：突然出声的桌宠很挑场景，用户显式开启。
+    pub enabled: bool,
+    /// 播放音量（0-100）。
+    pub volume: u32,
+    /// 两次播报最小间隔（毫秒，0 = 不限流）：状态风暴（出错重试连发）时不连播。
+    #[serde(rename = "minIntervalMs")]
+    pub min_interval_ms: u32,
+    /// 声音包：空串 = 默认内置包（assets/voice/default/）；`builtin:<id>` = packs.json 里
+    /// 带专属台词的内置包（如 builtin:clip / builtin:dongbei，自带台词语音成对）；
+    /// 其他 = 用户声音包目录名（<userData>/voices/<名>/）。
+    /// 内置包只读；编辑（加语音/删语音/建包）只发生在自己的声音包里。
+    /// 这里不校验存在性；指向不存在的包时主进程回落（内置 → 默认内置，用户包 → 只用
+    /// 内置语音）并告警一次。
+    pub pack: String,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            volume: 80,
+            min_interval_ms: 3000,
+            pack: String::new(),
+        }
+    }
+}
+
 /// 完整配置成品（所有字段已填满、已校验）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PetConfig {
@@ -179,6 +230,45 @@ pub struct PetConfig {
     pub startup: StartupConfig,
     /// 字体：宠物窗与设置页分开设置
     pub fonts: FontsConfig,
+    /// 语音播报（台词语音包）
+    pub voice: VoiceConfig,
+    /// 台词 → 语音显式关联表（设置页里用户逐句指定；程序不做任何文件名推导）。
+    /// 外层键 = 状态名（WORK_STATES 的 as_str），内层键 = 台词原文、值 = 片段文件名
+    /// （在「内置 ∪ 当前声音包」合并池里找）。台词改了键失配、片段名不存在（含停用），
+    /// 都按「未关联」处理（运行期回落随机抽）；无此键 = 全部随机。
+    #[serde(rename = "voiceLineBindings", default)]
+    pub voice_line_bindings: VoiceLineBindings,
+    /// 默认内容停用清单（默认台词 / 内置语音只停用不删除，见 struct 注释）。
+    #[serde(rename = "disabledDefaults", default)]
+    pub disabled_defaults: DisabledDefaults,
+}
+
+/// 台词 → 语音关联表：状态名 → (台词原文 → 片段文件名)。BTreeMap 保证遍历序稳定
+/// （设置页草稿镜像与 collect_patch 都按同一序写出，diff 干净）。
+pub type VoiceLineBindings = BTreeMap<String, BTreeMap<String, String>>;
+
+/// 默认内容的停用清单（2026-12-31 用户定则：默认台词/内置语音**不可删除**，只能停用；
+/// 只有用户新增的才可删）。停用的台词不参与随机抽取、停用的内置语音不进随机池，
+/// 都可以再启用——内容原样保留，删除只发生在用户自己加的东西上。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DisabledDefaults {
+    /// 停用的默认台词：状态名 → 台词原文列表。
+    #[serde(default)]
+    pub texts: BTreeMap<String, Vec<String>>,
+    /// 停用的内置语音：状态名 → 片段文件名列表。
+    #[serde(default)]
+    pub clips: BTreeMap<String, Vec<String>>,
+}
+
+impl DisabledDefaults {
+    /// 某状态下的停用台词清单（无记录 → 空切片）。
+    pub fn texts_of(&self, state: &str) -> &[String] {
+        self.texts.get(state).map(Vec::as_slice).unwrap_or(&[])
+    }
+    /// 某状态下的停用语音清单（无记录 → 空切片）。
+    pub fn clips_of(&self, state: &str) -> &[String] {
+        self.clips.get(state).map(Vec::as_slice).unwrap_or(&[])
+    }
 }
 
 /// 静止位置（宠物包围盒左上角，屏幕 DIP）。
@@ -402,6 +492,55 @@ fn is_fonts_field(v: &Value) -> bool {
     })
 }
 
+fn is_voice_field(v: &Value) -> bool {
+    let Some(o) = v.as_object() else { return false };
+    if !o.get("enabled").is_some_and(|b| b.is_boolean()) {
+        return false;
+    }
+    let Some(volume) = o.get("volume").and_then(|f| f.as_u64()) else {
+        return false;
+    };
+    if volume > 100 {
+        return false;
+    }
+    let Some(ms) = o.get("minIntervalMs").and_then(|f| f.as_u64()) else {
+        return false;
+    };
+    if ms > 600_000 {
+        return false; // 上限 10 分钟，防手滑写出天文数字把限流变成永久静音
+    }
+    o.get("pack").is_some_and(|p| p.is_string())
+}
+
+/// 台词→语音关联表：外层键必须是合法状态名（拼错的状态永远匹配不上，直接拒），
+/// 内层键值都是非空字符串（台词原文 / 片段文件名）；空表合法（= 全部随机）。
+fn is_bindings_field(v: &Value) -> bool {
+    let Some(o) = v.as_object() else { return false };
+    o.iter().all(|(state, inner)| {
+        WORK_STATES.iter().any(|w| w.as_str() == state)
+            && inner.as_object().is_some_and(|m| {
+                m.iter().all(|(line, clip)| {
+                    !line.is_empty() && clip.is_string() && !clip.as_str().unwrap().is_empty()
+                })
+            })
+    })
+}
+
+/// 默认内容停用清单：texts / clips 两个子表各自是「合法状态名 → 非空字符串数组」；
+/// 未知子键不认（这份只由设置页写出）；空对象合法（= 什么都不停用）。
+fn is_disabled_field(v: &Value) -> bool {
+    let Some(o) = v.as_object() else { return false };
+    o.iter().all(|(key, inner)| {
+        matches!(key.as_str(), "texts" | "clips")
+            && inner.as_object().is_some_and(|m| {
+                m.iter().all(|(state, arr)| {
+                    WORK_STATES.iter().any(|w| w.as_str() == state)
+                        && is_str_array(arr, true)
+                })
+            })
+    })
+}
+
 /// 顶层字段校验入口：合法返回 true。设置页保存与读取合并共用，不各写一套。
 pub fn config_field_valid(key: &str, value: &Value) -> bool {
     match key {
@@ -416,12 +555,15 @@ pub fn config_field_valid(key: &str, value: &Value) -> bool {
         "performance" => is_performance_field(value),
         "startup" => is_startup_field(value),
         "fonts" => is_fonts_field(value),
+        "voice" => is_voice_field(value),
+        "voiceLineBindings" => is_bindings_field(value),
+        "disabledDefaults" => is_disabled_field(value),
         _ => false, // 未知顶层字段一律不认（也不透传进成品）
     }
 }
 
 /// 已知的顶层字段清单（合并与保存透传都按这份走）。
-pub const CONFIG_KEYS: [&str; 11] = [
+pub const CONFIG_KEYS: [&str; 14] = [
     "pet",
     "physics",
     "animationWeights",
@@ -433,6 +575,9 @@ pub const CONFIG_KEYS: [&str; 11] = [
     "performance",
     "startup",
     "fonts",
+    "voice",
+    "voiceLineBindings",
+    "disabledDefaults",
 ];
 
 /// 断言一份原始对象是**完整合法**的配置（内置默认文件用；非法即安装损坏，直接抛）。
@@ -556,6 +701,30 @@ pub fn merge_config(base: &PetConfig, overlay: Option<&Map<String, Value>>, mut 
                     }
                 warn("配置 fonts 段非法，已取默认值");
             }
+            "voice" => {
+                if config_field_valid("voice", raw)
+                    && let Some(v) = section_value::<VoiceConfig>(raw) {
+                        out.voice = v;
+                        continue;
+                    }
+                warn("配置 voice 段非法，已取默认值");
+            }
+            "voiceLineBindings" => {
+                if config_field_valid("voiceLineBindings", raw)
+                    && let Some(v) = section_value::<VoiceLineBindings>(raw) {
+                        out.voice_line_bindings = v;
+                        continue;
+                    }
+                warn("配置 voiceLineBindings 段非法，已取默认值");
+            }
+            "disabledDefaults" => {
+                if config_field_valid("disabledDefaults", raw)
+                    && let Some(v) = section_value::<DisabledDefaults>(raw) {
+                        out.disabled_defaults = v;
+                        continue;
+                    }
+                warn("配置 disabledDefaults 段非法，已取默认值");
+            }
             _ => {} // 未知顶层字段：忽略（成品只含已知字段）
         }
     }
@@ -594,6 +763,101 @@ pub fn build_user_config(patch: Option<&Map<String, Value>>, existing: Option<&M
             }
         }
     }
+    Some(out)
+}
+
+// ---------- ≤0.3.7 用户层台词表升级 ----------
+
+/// ≤0.3.7 的出厂台词（短句版，3 句/档；下标 = `WORK_STATES` 顺序）。
+///
+/// 0.3.8 起出厂台词整表换成口播长句、语音按新台词合成；而旧版设置页**每次保存**都把整份
+/// `workStatusTexts` 写进用户层，升级后整段替换会让气泡永远停在旧句、语音全部对不上。
+/// 这份常量只给 [`migrate_legacy_work_texts`] 认「哪句是没改过的旧默认句」，以后不要跟着改。
+const LEGACY_DEFAULT_TEXTS_0_3_7: [&[&str]; 7] = [
+    &["我在这儿蹲着，有事喊我", "今天也要加油鸭", "闲着也是闲着……打个滚"],
+    &["让我想想……", "正在把你的需求翻译成人话", "捋一捋思路"],
+    &["干活ing，别催", "我在忙，马上好", "搬砖中🧱"],
+    &["整理一下结果……", "让我看看成果", "这步成了，收个尾"],
+    &["等你点头呢", "这事儿要你拍板", "喂——需要你批准一下"],
+    &["手滑了，再来一次", "出了点小岔子", "没搞砸没搞砸，再试试"],
+    &["搞定！", "收工～", "这波不亏"],
+];
+
+/// ≤0.3.7 用户层台词表的一次性升级（纯函数）：返回迁移后的用户层；不需要迁移 → None。
+///
+/// 先把每档台词拆成「旧出厂句」和「用户自己写的句子」：
+///   - 整个台词表里没有一句旧出厂句 → 不动（None）；
+///   - 有旧出厂句、但没有任何用户句 → 丢掉用户层的 `workStatusTexts`，回落新出厂台词
+///     （语音按新台词合成，开口就能对上）；
+///   - 有用户句 → 写齐 7 档：每档 = 新出厂台词 + 该档的用户句。旧出厂句没有任何语音，
+///     留着只会气泡和嘴上说的对不上。（台词段整段替换且校验要求 7 档齐全，所以不能
+///     只留有用户句的那几档。）
+///
+/// 只认旧版写出的用户层：新版设置页保存一定带 `voice` / `voiceLineBindings` /
+/// `disabledDefaults` 三个键，旧版从来不写——有其中任何一个就不动（已是新口径）。
+/// 幂等：迁移后的用户层不再含旧出厂句，下次启动原样返回 None。
+pub fn migrate_legacy_work_texts(overlay: &Map<String, Value>, defaults: &PetConfig) -> Option<Map<String, Value>> {
+    if ["voice", "voiceLineBindings", "disabledDefaults"]
+        .iter()
+        .any(|k| overlay.contains_key(*k))
+    {
+        return None;
+    }
+    let texts = overlay.get("workStatusTexts")?.as_object()?;
+    // 每档的用户句（下标 = WORK_STATES 顺序）；缺档按「没写」处理
+    let mut custom_of: Vec<Vec<String>> = Vec::with_capacity(WORK_STATES.len());
+    let mut saw_legacy = false;
+    for (i, w) in WORK_STATES.iter().enumerate() {
+        let Some(lines) = texts.get(w.as_str()).and_then(Value::as_array) else {
+            custom_of.push(Vec::new());
+            continue;
+        };
+        // 元素不全是字符串 = 结构不对：这层不迁移，交给正常合并去告警/回落
+        // （重写会把它修成合法，等于替用户吞掉一条本该看到的告警）
+        let lines = lines.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+        // 触发条件只认**已退役**的旧出厂句（不在当前出厂台词表里的）。两版共有的句子
+        // 算不上「旧」：否则迁移后的用户层里留着它，下次启动又会被认成还没迁，反复重写。
+        let legacy = LEGACY_DEFAULT_TEXTS_0_3_7[i];
+        let current = defaults.work_status_texts.of(*w);
+        let retired: Vec<&str> = legacy
+            .iter()
+            .copied()
+            .filter(|l| !current.iter().any(|s| s.as_str() == *l))
+            .collect();
+        saw_legacy |= lines.iter().any(|l| retired.contains(l));
+        custom_of.push(
+            lines
+                .iter()
+                .filter(|l| !legacy.contains(l))
+                .map(|l| (*l).to_string())
+                .collect(),
+        );
+    }
+    if !saw_legacy {
+        return None;
+    }
+    let mut out = overlay.clone();
+    if !custom_of.iter().flatten().any(|c| !c.is_empty()) {
+        out.remove("workStatusTexts");
+        return Some(out);
+    }
+    let mut next_texts = Map::new();
+    for (i, w) in WORK_STATES.iter().enumerate() {
+        let mut merged: Vec<Value> = defaults
+            .work_status_texts
+            .of(*w)
+            .iter()
+            .map(|s| Value::String(s.clone()))
+            .collect();
+        for c in &custom_of[i] {
+            let v = Value::String(c.clone());
+            if !merged.contains(&v) {
+                merged.push(v);
+            }
+        }
+        next_texts.insert(w.as_str().to_string(), Value::Array(merged));
+    }
+    out.insert("workStatusTexts".to_string(), Value::Object(next_texts));
     Some(out)
 }
 
@@ -662,7 +926,8 @@ mod tests {
         assert_eq!(cfg.physics.gravity, 1400.0);
         assert_eq!(cfg.animation_weights.idle, 62.0);
         assert_eq!(cfg.animations.events.result, "look");
-        assert_eq!(cfg.work_status_texts.done[0], "搞定！");
+        // 口播口径（≥9 字、尾音语气词）改版后的锚点，改文案时这里要跟着换
+        assert_eq!(cfg.work_status_texts.done[0], "搞定啦，主人快来看看成果");
         assert_eq!(cfg.asset_pack, ""); // 5.4：默认不启用套件（散装目录仍生效）
         assert!(cfg.startup.with_zcode); // 默认随 ZCode 启动（保持原有行为）
     }
@@ -852,6 +1117,258 @@ mod tests {
         let out2 = merge_config(&base, Some(&overlay2), |_| warned += 1);
         assert!(out2.startup.with_zcode);
         assert_eq!(warned, 1);
+    }
+
+    #[test]
+    fn voice_默认关_范围校验_非法回落() {
+        let base = load_defaults();
+        assert!(!base.voice.enabled); // 默认关：出声的桌宠默认不打扰
+        assert_eq!(base.voice.volume, 80);
+        assert_eq!(base.voice.min_interval_ms, 3000);
+        assert_eq!(base.voice.pack, ""); // 默认内置包
+        let overlay = obj(&serde_json::json!({
+            "voice": {"enabled": true, "volume": 50, "minIntervalMs": 0, "pack": "小狐包"}
+        }));
+        let out = merge_config(&base, Some(&overlay), |_| {});
+        assert!(out.voice.enabled);
+        assert_eq!(out.voice.volume, 50);
+        assert_eq!(out.voice.min_interval_ms, 0);
+        assert_eq!(out.voice.pack, "小狐包");
+        // 边界：volume 0/100 合法；minIntervalMs 0 与上限合法；pack 空串合法
+        assert!(config_field_valid(
+            "voice",
+            &serde_json::json!({"enabled": false, "volume": 0, "minIntervalMs": 600000, "pack": ""})
+        ));
+        assert!(config_field_valid(
+            "voice",
+            &serde_json::json!({"enabled": true, "volume": 100, "minIntervalMs": 0, "pack": "x"})
+        ));
+        // 非法：volume 超域 / 负数 / 浮点；间隔超上限；缺字段；enabled 非布尔；pack 缺失/非字符串
+        assert!(!config_field_valid(
+            "voice",
+            &serde_json::json!({"enabled": false, "volume": 101, "minIntervalMs": 0, "pack": ""})
+        ));
+        assert!(!config_field_valid(
+            "voice",
+            &serde_json::json!({"enabled": false, "volume": -1, "minIntervalMs": 0, "pack": ""})
+        ));
+        assert!(!config_field_valid(
+            "voice",
+            &serde_json::json!({"enabled": false, "volume": 50.5, "minIntervalMs": 0, "pack": ""})
+        ));
+        assert!(!config_field_valid(
+            "voice",
+            &serde_json::json!({"enabled": false, "volume": 50, "minIntervalMs": 600001, "pack": ""})
+        ));
+        assert!(!config_field_valid(
+            "voice",
+            &serde_json::json!({"enabled": false, "volume": 50, "pack": ""})
+        ));
+        assert!(!config_field_valid(
+            "voice",
+            &serde_json::json!({"enabled": "yes", "volume": 50, "minIntervalMs": 0, "pack": ""})
+        ));
+        assert!(!config_field_valid(
+            "voice",
+            &serde_json::json!({"enabled": false, "volume": 50, "minIntervalMs": 0})
+        ));
+        assert!(!config_field_valid(
+            "voice",
+            &serde_json::json!({"enabled": false, "volume": 50, "minIntervalMs": 0, "pack": 1})
+        ));
+        assert!(!config_field_valid("voice", &serde_json::json!({})));
+        let mut warned = 0;
+        let bad = obj(&serde_json::json!({
+            "voice": {"enabled": true, "volume": 999, "minIntervalMs": 0, "pack": ""}
+        }));
+        let out2 = merge_config(&base, Some(&bad), |_| warned += 1);
+        assert_eq!(out2.voice, VoiceConfig::default());
+        assert_eq!(warned, 1);
+    }
+
+    #[test]
+    fn voice_line_bindings_默认预关联_合并整段替换_非法回落() {
+        // 默认文件出厂预关联：思考中的每句都指到同名 mp3（整段校验见 load_defaults 的 assert_complete_config）
+        let base = load_defaults();
+        let thinking = base.voice_line_bindings.get("thinking").expect("默认应有 thinking 关联");
+        assert_eq!(thinking.len(), base.work_status_texts.thinking.len());
+        assert_eq!(
+            thinking.get("正在把你的需求翻译成人话").map(String::as_str),
+            Some("正在把你的需求翻译成人话.mp3")
+        );
+        // 用户层写了 → 整段替换（没写的状态不再继承默认关联）
+        let overlay = obj(&serde_json::json!({
+            "voiceLineBindings": { "done": { "搞定啦，主人快来看看成果": "我的录音.mp3" } }
+        }));
+        let out = merge_config(&base, Some(&overlay), |_| {});
+        assert_eq!(out.voice_line_bindings.get("thinking"), None);
+        assert_eq!(
+            out.voice_line_bindings.get("done").and_then(|m| m.get("搞定啦，主人快来看看成果")).map(String::as_str),
+            Some("我的录音.mp3")
+        );
+        // 合法：空表（= 全部随机）；非法：状态名拼错 / 内层键空台词 / 值空片段名 / 非字符串值 / 顶层非对象
+        assert!(config_field_valid("voiceLineBindings", &serde_json::json!({})));
+        assert!(config_field_valid(
+            "voiceLineBindings",
+            &serde_json::json!({ "idle": { "句子": "1.mp3" } })
+        ));
+        assert!(!config_field_valid(
+            "voiceLineBindings",
+            &serde_json::json!({ "thinkingg": { "句子": "1.mp3" } })
+        ));
+        assert!(!config_field_valid(
+            "voiceLineBindings",
+            &serde_json::json!({ "idle": { "": "1.mp3" } })
+        ));
+        assert!(!config_field_valid(
+            "voiceLineBindings",
+            &serde_json::json!({ "idle": { "句子": "" } })
+        ));
+        assert!(!config_field_valid(
+            "voiceLineBindings",
+            &serde_json::json!({ "idle": { "句子": 1 } })
+        ));
+        assert!(!config_field_valid("voiceLineBindings", &serde_json::json!("关联表")));
+        let mut warned = 0;
+        let bad = obj(&serde_json::json!({ "voiceLineBindings": { "bad-state": {} } }));
+        let out2 = merge_config(&base, Some(&bad), |_| warned += 1);
+        assert_eq!(out2.voice_line_bindings, base.voice_line_bindings);
+        assert_eq!(warned, 1);
+    }
+
+    #[test]
+    fn disabled_defaults_默认空_合并整段替换_非法回落() {
+        // 默认文件出厂为空（什么都不停用）
+        let base = load_defaults();
+        assert_eq!(base.disabled_defaults.texts.len(), 0);
+        assert_eq!(base.disabled_defaults.clips.len(), 0);
+        // 用户层写了 → 整段替换；texts_of/clips_of 取切片
+        let overlay = obj(&serde_json::json!({
+            "disabledDefaults": {
+                "texts": { "idle": ["我在这儿蹲着呢，有事随时喊我"] },
+                "clips": { "done": ["搞定啦，主人快来看看成果.mp3"] }
+            }
+        }));
+        let out = merge_config(&base, Some(&overlay), |_| {});
+        assert_eq!(out.disabled_defaults.texts_of("idle"), ["我在这儿蹲着呢，有事随时喊我"]);
+        assert_eq!(out.disabled_defaults.clips_of("done"), ["搞定啦，主人快来看看成果.mp3"]);
+        assert_eq!(out.disabled_defaults.texts_of("done"), &[] as &[String]);
+        // 合法：空对象 / 空数组；非法：未知子键 / 状态名拼错 / 非字符串数组元素
+        assert!(config_field_valid("disabledDefaults", &serde_json::json!({})));
+        assert!(config_field_valid(
+            "disabledDefaults",
+            &serde_json::json!({ "clips": { "idle": [] } })
+        ));
+        assert!(!config_field_valid(
+            "disabledDefaults",
+            &serde_json::json!({ "nope": { "idle": ["x"] } })
+        ));
+        assert!(!config_field_valid(
+            "disabledDefaults",
+            &serde_json::json!({ "texts": { "idlee": ["x"] } })
+        ));
+        assert!(!config_field_valid(
+            "disabledDefaults",
+            &serde_json::json!({ "texts": { "idle": [""] } })
+        ));
+        assert!(!config_field_valid("disabledDefaults", &serde_json::json!("停用")));
+        let mut warned = 0;
+        let bad = obj(&serde_json::json!({ "disabledDefaults": { "texts": "停用表" } }));
+        let out2 = merge_config(&base, Some(&bad), |_| warned += 1);
+        assert_eq!(out2.disabled_defaults, DisabledDefaults::default());
+        assert_eq!(warned, 1);
+    }
+
+    #[test]
+    fn 旧版用户层台词表_按档升级_没自己写的回落新默认_有自己写的并入新默认() {
+        let base = load_defaults();
+        let legacy = |i: usize| LEGACY_DEFAULT_TEXTS_0_3_7[i];
+        // 旧版设置页保存出来的用户层：旧出厂台词，done 档删了一句、error 档加了自己的一句
+        let old = obj(&serde_json::json!({
+            "zcodeExe": "D:/ZCode.exe",
+            "workStatusTexts": {
+                "idle": legacy(0), "thinking": legacy(1), "working": legacy(2),
+                "result": legacy(3), "waiting": legacy(4),
+                "error": ["手滑了，再来一次", "我自己写的出错台词"],
+                "done": ["搞定！", "收工～"]
+            }
+        }));
+        let out = migrate_legacy_work_texts(&old, &base).expect("旧版用户层应被迁移");
+        // 只要有一档留了用户句，整段就得 7 档齐全（校验口径）：每档 = 新出厂 + 用户句
+        let texts = out["workStatusTexts"].as_object().expect("迁移后写齐 7 档");
+        assert_eq!(texts.len(), 7);
+        for w in WORK_STATES {
+            let got = texts[w.as_str()].as_array().expect("档内是数组");
+            let expect: Vec<Value> = base
+                .work_status_texts
+                .of(w)
+                .iter()
+                .map(|s| Value::String(s.clone()))
+                .collect();
+            if w == WorkState::Error {
+                let mut with_custom = expect.clone();
+                with_custom.push(Value::String("我自己写的出错台词".into()));
+                assert_eq!(got, &with_custom);
+            } else {
+                assert_eq!(got, &expect, "{} 档应等于新出厂台词", w.as_str());
+            }
+        }
+        // 旧出厂句一句不留（它们没有任何语音）；其它键原样保留
+        assert!(!out["workStatusTexts"].to_string().contains("搞定！"));
+        assert_eq!(out["zcodeExe"], "D:/ZCode.exe");
+        // 迁移结果走正常合并：台词是新出厂口径 + 用户句，且不触发任何告警
+        let mut warned = 0;
+        let cfg = merge_config(&base, Some(&out), |_| warned += 1);
+        assert_eq!(warned, 0);
+        assert_eq!(cfg.work_status_texts.done, base.work_status_texts.done);
+        assert_eq!(cfg.work_status_texts.error.last().unwrap(), "我自己写的出错台词");
+        // 幂等：迁移后的用户层再迁一次不动
+        assert!(migrate_legacy_work_texts(&out, &base).is_none());
+    }
+
+    #[test]
+    fn 台词表升级_全没改时整键移除_新版配置_无旧句_结构不对的都不动() {
+        let base = load_defaults();
+        // 7 档全是旧出厂句（删过几句也算没自定义）→ 整个 workStatusTexts 键丢掉，回落新出厂台词
+        let all_legacy = obj(&serde_json::json!({
+            "workStatusTexts": {
+                "idle": LEGACY_DEFAULT_TEXTS_0_3_7[0], "thinking": LEGACY_DEFAULT_TEXTS_0_3_7[1],
+                "working": LEGACY_DEFAULT_TEXTS_0_3_7[2], "result": LEGACY_DEFAULT_TEXTS_0_3_7[3],
+                "waiting": LEGACY_DEFAULT_TEXTS_0_3_7[4], "error": LEGACY_DEFAULT_TEXTS_0_3_7[5],
+                "done": ["搞定！"]
+            }
+        }));
+        let out = migrate_legacy_work_texts(&all_legacy, &base).expect("应迁移");
+        assert!(!out.contains_key("workStatusTexts"));
+        let cfg = merge_config(&base, Some(&out), |_| {});
+        assert_eq!(cfg.work_status_texts.done[0], "搞定啦，主人快来看看成果");
+        // 不动的情况：
+        //  ① 新版设置页保存的用户层（带语音三个键），哪怕台词里混着旧句
+        let new_style = obj(&serde_json::json!({
+            "workStatusTexts": { "done": ["搞定！"] },
+            "disabledDefaults": {}
+        }));
+        assert!(migrate_legacy_work_texts(&new_style, &base).is_none());
+        //  ② 没有 workStatusTexts / 不是对象
+        assert!(migrate_legacy_work_texts(&obj(&serde_json::json!({ "zcodeExe": "" })), &base).is_none());
+        assert!(migrate_legacy_work_texts(&obj(&serde_json::json!({ "workStatusTexts": "坏结构" })), &base).is_none());
+        //  ③ 台词全是用户自己写的（没有一句旧出厂句）
+        let own = obj(&serde_json::json!({ "workStatusTexts": { "done": ["我的收工"] } }));
+        assert!(migrate_legacy_work_texts(&own, &base).is_none());
+        //  ④ 元素不全是字符串：结构不对，留给正常合并去告警
+        let malformed = obj(&serde_json::json!({ "workStatusTexts": { "done": ["搞定！", 1] } }));
+        assert!(migrate_legacy_work_texts(&malformed, &base).is_none());
+        // 这份迁移要有意义：每档的旧出厂表里都得有已退役的句子（两版共有的不算）
+        for (i, w) in WORK_STATES.iter().enumerate() {
+            let current = base.work_status_texts.of(*w);
+            assert!(
+                LEGACY_DEFAULT_TEXTS_0_3_7[i]
+                    .iter()
+                    .any(|l| !current.iter().any(|s| s.as_str() == *l)),
+                "{} 档的旧出厂句全都还在出厂表里，迁移常量该退役了",
+                w.as_str()
+            );
+        }
     }
 
     #[test]

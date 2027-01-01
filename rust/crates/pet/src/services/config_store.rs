@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use zcode_pet_core::config::{
-    assert_complete_config, build_user_config, merge_config, parse_jsonc_text, PetConfig, PetFacing, PetState,
-    Position,
+    assert_complete_config, build_user_config, merge_config, migrate_legacy_work_texts, parse_jsonc_text, PetConfig,
+    PetFacing, PetState, Position,
 };
 
 /// state.json 写盘防抖：停稳后这么多毫秒内没有新位置才算真停了。
@@ -212,9 +212,48 @@ fn load_config(default_file: &Path, user_file: &Path, mut warn: impl FnMut(&str)
             return Ok(base);
         }
     };
+    let overlay = upgrade_legacy_work_texts(overlay, &base, user_file, &mut warn);
     Ok(merge_config(&base, Some(&overlay), |message| {
         warn(&format!("[zcode-pet] {message}"));
     }))
+}
+
+/// ≤0.3.7 用户层的台词表升级（规则见 core::config::migrate_legacy_work_texts）。
+/// 需要迁移时把迁移后的用户层写回文件；原件先备份成 `config.jsonc.bak`——用户层可能有
+/// 手写注释，写回是白名单重建、注释会丢，备份留底。写回失败不影响本次运行（内存里已按
+/// 迁移后的合并），下次启动会再试一次。
+fn upgrade_legacy_work_texts(
+    overlay: Map<String, Value>,
+    base: &PetConfig,
+    user_file: &Path,
+    warn: &mut impl FnMut(&str),
+) -> Map<String, Value> {
+    let Some(next) = migrate_legacy_work_texts(&overlay, base) else {
+        return overlay;
+    };
+    // 白名单重建（未知的手改字段从原用户层透传）；过不了校验就不迁——宁可不迁，
+    // 也不写一份会被拒的配置
+    let Some(next) = build_user_config(Some(&next), Some(&overlay)) else {
+        return overlay;
+    };
+    let Ok(text) = serde_json::to_string_pretty(&Value::Object(next.clone())) else {
+        return next;
+    };
+    let backup = user_file.with_extension("jsonc.bak");
+    let backed_up = std::fs::copy(user_file, &backup).is_ok();
+    if std::fs::write(user_file, format!("{text}\n")).is_ok() {
+        if backed_up {
+            warn(&format!(
+                "[zcode-pet] 已升级旧版台词表（出厂台词换新，旧句没有语音）；原配置备份：{}",
+                backup.display()
+            ));
+        } else {
+            warn("[zcode-pet] 已升级旧版台词表（出厂台词换新，旧句没有语音）；原配置备份失败，手写注释已随写回丢失");
+        }
+    } else {
+        warn("[zcode-pet] 旧版台词表本次已按新版生效，但配置写回失败，下次启动会再试");
+    }
+    next
 }
 
 #[allow(dead_code)]
@@ -438,5 +477,80 @@ mod tests {
             Some(Position { x: 500.0, y: 220.0 })
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn 旧版用户层台词表_启动时升级并备份原件_再次启动不再动() {
+        let user_dir = tmpdir("migrate");
+        // 旧版（≤0.3.7）设置页保存出来的用户层：整份旧出厂台词（done 档还加了自己的一句），
+        // 没有语音三个键；文件里带用户手写的注释
+        let old = serde_json::json!({
+            "pet": {
+                "scale": 90,
+                "position": {"corner": "bottom-right", "marginX": 12, "marginY": 12},
+                "persistPosition": true
+            },
+            "workStatusTexts": {
+                "idle": ["我在这儿蹲着，有事喊我", "今天也要加油鸭", "闲着也是闲着……打个滚"],
+                "thinking": ["让我想想……", "正在把你的需求翻译成人话", "捋一捋思路"],
+                "working": ["干活ing，别催", "我在忙，马上好", "搬砖中🧱"],
+                "result": ["整理一下结果……", "让我看看成果", "这步成了，收个尾"],
+                "waiting": ["等你点头呢", "这事儿要你拍板", "喂——需要你批准一下"],
+                "error": ["手滑了，再来一次", "出了点小岔子", "没搞砸没搞砸，再试试"],
+                "done": ["搞定！", "收工～", "这波不亏", "我自己写的收工台词"]
+            }
+        });
+        let src = format!("// 我的注释\n{}\n", serde_json::to_string_pretty(&old).unwrap());
+        std::fs::write(user_dir.join("config.jsonc"), src).unwrap();
+        let mut warnings: Vec<String> = Vec::new();
+        let s = ConfigStore::new(&root_dir(), &user_dir, |m| warnings.push(m.to_string())).unwrap();
+        // 没改过的档回落新出厂台词；有用户句的档 = 新出厂 + 用户句；旧句一句不留
+        let t = &s.config().work_status_texts;
+        assert_eq!(t.idle[0], "我在这儿蹲着呢，有事随时喊我");
+        assert_eq!(t.done.last().unwrap(), "我自己写的收工台词");
+        assert!(!t.done.iter().any(|l| l == "搞定！"));
+        assert_eq!(s.config().pet.scale, 90.0, "其它设置不受影响");
+        // 两版共有的句子（「正在把你的需求翻译成人话」）照常在
+        assert!(t.thinking.iter().any(|l| l == "正在把你的需求翻译成人话"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("已升级旧版台词表"), "{warnings:?}");
+        // 原件备份在 config.jsonc.bak（连注释一起原样保留）；写回的是新口径
+        let backup = std::fs::read_to_string(user_dir.join("config.jsonc.bak")).unwrap();
+        assert!(backup.contains("// 我的注释") && backup.contains("搞定！"));
+        let written = std::fs::read_to_string(user_dir.join("config.jsonc")).unwrap();
+        assert!(!written.contains("搞定！"), "旧句不该再写回用户层");
+        assert!(written.contains("我自己写的收工台词"));
+        // 再启动一次：不再迁移、不再告警、内容不变
+        let mut warnings2: Vec<String> = Vec::new();
+        let s2 = ConfigStore::new(&root_dir(), &user_dir, |m| warnings2.push(m.to_string())).unwrap();
+        assert!(warnings2.is_empty(), "{warnings2:?}");
+        assert_eq!(
+            std::fs::read_to_string(user_dir.join("config.jsonc")).unwrap(),
+            written,
+            "第二次启动不该再改写文件"
+        );
+        assert_eq!(s2.config().work_status_texts, s.config().work_status_texts);
+        let _ = std::fs::remove_dir_all(&user_dir);
+    }
+
+    #[test]
+    fn 新版用户层台词表_启动时不迁移() {
+        let user_dir = tmpdir("no-migrate");
+        let old = serde_json::json!({
+            "workStatusTexts": {"done": ["搞定！"]},
+            "disabledDefaults": {}
+        });
+        std::fs::write(user_dir.join("config.jsonc"), old.to_string()).unwrap();
+        let mut warnings: Vec<String> = Vec::new();
+        let s = ConfigStore::new(&root_dir(), &user_dir, |m| warnings.push(m.to_string())).unwrap();
+        // 台词段 7 档不齐 → 正常合并告警 + 取默认，但不触发迁移、文件不动
+        assert!(warnings.iter().all(|w| !w.contains("升级")), "{warnings:?}");
+        assert!(!user_dir.join("config.jsonc.bak").exists());
+        assert_eq!(
+            std::fs::read_to_string(user_dir.join("config.jsonc")).unwrap(),
+            old.to_string()
+        );
+        assert_eq!(s.config().work_status_texts.done[0], "搞定啦，主人快来看看成果");
+        let _ = std::fs::remove_dir_all(&user_dir);
     }
 }

@@ -26,6 +26,7 @@ mod perf;
 mod port_glm;
 mod util;
 mod verify;
+mod voice_pack;
 
 fn print_help() {
     println!(
@@ -45,7 +46,10 @@ fn print_help() {
            port-glm <素材源发行包路径>\n\
                                        GLM 素材转码（克隆后必须先跑一次，否则动画全缺）\n\
            perf [--seconds N] [--delay S] [--label L] [--names a,b]\n\
-                                       按秒采样桌宠/ffmpeg 的 CPU/内存并汇总"
+                                       按秒采样桌宠/ffmpeg 的 CPU/内存并汇总\n\
+           voice-pack [--force]        内置语音包批量生成（edge-tts → assets/voice/<包>/；\n\
+                                       配方锁在 voice_pack.rs，改后需 --force 重生成；\n\
+                                       包随仓库提交，CI 不需要 Python）"
     );
 }
 
@@ -63,6 +67,7 @@ fn main() {
         Some("clean-cache") => clean_cache::run(&args[1..]),
         Some("port-glm") => port_glm::run(args.get(1).map(String::as_str)),
         Some("perf") => perf::run(&args[1..]),
+        Some("voice-pack") => voice_pack::run(&args[1..]),
         Some("--help" | "-h" | "help") | None => {
             print_help();
             0

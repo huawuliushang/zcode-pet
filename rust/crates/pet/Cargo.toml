@@ -51,6 +51,9 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 tray-icon = "0.29.0"
 muda = "0.22.3"
 png = "0.18.1"
+# 语音包播放（cpal→WASAPI 输出 + mp3 解码）：只播预合成的 assets/voice/*.mp3，
+# 运行期零 TTS。输出流懒初始化——语音默认关，不碰音频栈的启动路径零影响。
+rodio = { version = "0.21", features = ["mp3"] }
 # 设置窗「导入动画 / 导入形象套件」的 native 文件对话框（对齐原 Electron dialog）。
 # 只引 Windows 原生实现：默认特性是 Linux 的 xdg-portal/wayland，桌面端用不上。
 rfd = { version = "0.18", default-features = false }

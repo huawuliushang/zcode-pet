@@ -22,13 +22,14 @@ use eframe::egui;
 use egui::{Color32, ColorImage, Context, Pos2, Rect as ERect, Vec2, ViewportBuilder, ViewportCommand};
 use serde_json::{json, Value};
 
-use zcode_pet_core::config::PetConfig;
-use zcode_pet_core::rng::SystemRng;
+use zcode_pet_core::config::{assert_complete_config, parse_jsonc_text, PetConfig};
+use zcode_pet_core::rng::{Rng, SystemRng};
 use zcode_pet_core::token_speed::{format_speed, format_tokens, TokenSpeedPhase, TokenSpeedSample};
-use zcode_pet_core::types::{WorkState, ZCodeHookEvent};
+use zcode_pet_core::types::{WORK_STATES, WorkState, ZCodeHookEvent};
 use zcode_pet_core::user_assets::AssetSource;
 use zcode_pet_core::zcode_state::{
-    initial_status, reduce_event, should_interrupt, status_line, PetStatus, ZCodeHookPayload,
+    initial_status, is_voice_milestone, reduce_event, should_interrupt, status_line,
+    status_line_picked, PetStatus, ZCodeHookPayload,
 };
 
 use crate::platform;
@@ -36,6 +37,7 @@ use crate::services::bridge::{BridgeHooks, BridgeServer};
 use crate::services::config_store::ConfigStore;
 use crate::services::usage::UsageWatcher;
 use crate::services::user_assets::UserAssets;
+use crate::services::voice::{self, SayOpts, VoiceDirs, VoiceHandle, VoiceInventory};
 use crate::settings::{self, SettingsOp, SettingsPane, SettingsShot, SettingsWindow, StatusKind};
 use crate::tray::{self, Tray, TrayEvent};
 use crate::stage::{MenuPage, Stage};
@@ -161,12 +163,18 @@ pub fn run() -> Result<(), String> {
     let settings_shot = SettingsShot::from_env();
     let shot_mode = settings_shot.is_some();
     let shot_pane = settings::shot_pane_from_env();
-    let settings_state = Arc::new(Mutex::new(SettingsWindow::new(
+    let show_requested = Arc::new(AtomicBool::new(false));
+    // 语音播报线程（懒开音频设备；挂起静音位由 consume_light 每拍对齐）
+    let voice_mute = Arc::new(AtomicBool::new(false));
+    let voice = VoiceHandle::start(voice_mute.clone());
+    // 默认台词表：设置页靠它区分「默认句（只读文案+固定语音，只停用不删）」与「用户新增句（可编辑可删）」
+    let mut settings_win = SettingsWindow::new(
         settings_shot,
         store.user_config_path().to_path_buf(),
         root.join("assets").join("logo-glm.png"),
-    )));
-    let show_requested = Arc::new(AtomicBool::new(false));
+    );
+    settings_win.set_default_texts(default_texts_from(&root));
+    let settings_state = Arc::new(Mutex::new(settings_win));
     let app = PetApp {
         store,
         root_dir: root.clone(),
@@ -179,7 +187,7 @@ pub fn run() -> Result<(), String> {
         act_rx,
         status_snapshot,
         status: initial_status(now.timestamp_ms()),
-        texts: texts_map(&cfg),
+        texts: texts_for(&cfg, &root),
         rng: SystemRng::new(),
         live_sample: None,
         final_sample: None,
@@ -189,6 +197,10 @@ pub fn run() -> Result<(), String> {
         settings: settings_state,
         usage_rx,
         usage: None,
+        voice,
+        voice_mute,
+        last_voice_clip: HashMap::new(),
+        voice_pack_warned: None,
         tray: None,
         zcode_exe,
         visible: true,
@@ -200,7 +212,9 @@ pub fn run() -> Result<(), String> {
         fonts_dirty: false,
     };
     let mut app = app;
-    app.say_status_bubble(now);
+    // 启动问候（含语音；enabled 关时自然静音）。锁屏/熄屏时被后台会话拉起（SessionStart
+    // hook）不出声：首拍 consume_light 对齐挂起静音位之前这里先判一次系统挂起
+    app.say_status_bubble_opts(now, !platform::suspended_by_system());
     app.report_status();
     // 开发自检：ZCODE_PET_SETTINGS_SHOT 打开设置窗（可选 ZCODE_PET_SETTINGS_PANE 切分区），
     // 900ms 后抓设置窗自身截图再退出（与 Electron 版 settingsWindow.capturePage 同口径）。
@@ -285,6 +299,49 @@ fn texts_map(cfg: &PetConfig) -> HashMap<WorkState, Vec<String>> {
     .into_iter()
     .map(|(k, v)| (k, v.clone()))
     .collect()
+}
+
+/// 当前生效的状态台词池：选中带专属台词的内置包（`voice.pack = "builtin:<id>"`）时
+/// 用该包自带的台词表（7 档齐全，与包内语音一一对应）；默认内置 / 用户声音包仍用
+/// 用户配置的 `workStatusTexts`（默认台词 + 用户改动）。
+fn texts_for(cfg: &PetConfig, root: &std::path::Path) -> HashMap<WorkState, Vec<String>> {
+    if let Some(id) = zcode_pet_core::voice_pack::parse_builtin_pack_value(&cfg.voice.pack)
+        && let Some(def) = voice::load_builtin_packs(&VoiceDirs {
+            user_data: root.to_path_buf(),
+            builtin: root.join("assets").join("voice"),
+            active_pack: format!("builtin:{id}"),
+        })
+        .into_iter()
+        .find(|d| d.id == id)
+    {
+        return WORK_STATES
+            .iter()
+            .map(|w| (*w, def.texts_of(w.as_str()).to_vec()))
+            .collect();
+    }
+    texts_map(cfg)
+}
+
+/// 仓库内置默认台词表（assets/config.default.jsonc）：设置页靠它区分「默认句（文案
+/// 只读、语音固定，只停用不删）」与「用户新增句（可编辑可删）」——内容出现在这张表里
+/// = 默认句。读不到 / 解析失败 → 全空表（退化成全部按用户句处理；宁可少锁也不把
+/// 用户句锁死）。
+fn default_texts_from(root: &std::path::Path) -> [Vec<String>; 7] {
+    let path = root.join("assets").join("config.default.jsonc");
+    let Ok(src) = std::fs::read_to_string(&path) else {
+        eprintln!("[zcode-pet] 读默认配置失败，台词全部按用户内容处理：{}", path.display());
+        return Default::default();
+    };
+    let parsed = std::panic::catch_unwind(|| {
+        parse_jsonc_text(&src).ok().and_then(|raw| assert_complete_config(&raw).ok())
+    })
+    .unwrap_or(None);
+    let Some(def) = parsed else {
+        eprintln!("[zcode-pet] 默认配置解析失败，台词全部按用户内容处理");
+        return Default::default();
+    };
+    // 下标 = WORK_STATES 顺序（设置页按同一下标取档），不在这里再手写一份顺序
+    std::array::from_fn(|i| def.work_status_texts.of(WORK_STATES[i]).to_vec())
 }
 
 /// 窗口图标（设置窗标题栏/任务栏）：读 `assets/logo-glm.png`，整数倍缩到 64×64。
@@ -411,6 +468,14 @@ struct PetApp {
     usage_rx: Receiver<TokenSpeedSample>,
     /// 用量监听延后到首帧之后启动（线程 + SQLite 打开不占冷启动路径）
     usage: Option<UsageWatcher>,
+    /// 语音播报线程句柄（类型语音池；见 services/voice.rs）
+    voice: VoiceHandle,
+    /// 挂起静音位：consume_light 每拍对齐挂起判定（隐藏/锁屏/熄屏 = 不出声、截停尾音）
+    voice_mute: Arc<AtomicBool>,
+    /// 各类型最近一次播的片段名：随机抽取时排除，避免相邻两次说同一句
+    last_voice_clip: HashMap<String, String>,
+    /// 已告警过的悬空声音包名（配置指向不存在的包时只提醒一次，见 warn_dangling_voice_pack）
+    voice_pack_warned: Option<String>,
     assets: UserAssets,
     tray: Option<Tray>,
     zcode_exe: Option<PathBuf>,
@@ -490,7 +555,14 @@ impl PetApp {
     }
 
     fn say_status_bubble(&mut self, now: Instant) {
-        let line = status_line(&mut self.rng, &self.status, &self.texts);
+        self.say_status_bubble_opts(now, false);
+    }
+
+    /// 气泡 +（可选）语音。`speak` 只在两处开：启动问候与**里程碑**状态切换（口径见
+    /// [`is_voice_milestone`]）——同一状态里的常驻气泡刷新（任务详情变化）只改文本，
+    /// 忙碌档内部的逐工具互切也只换气泡，否则状态风暴会变成语音轰炸。
+    fn say_status_bubble_opts(&mut self, now: Instant, speak: bool) {
+        let (line, said) = status_line_picked(&mut self.rng, &self.status, &self.texts);
         if is_sticky_state(self.status.state) {
             let kind = bubble_kind(self.status.state);
             self.stage.say(&line, Duration::ZERO, kind, true, now);
@@ -503,6 +575,133 @@ impl PetApp {
             let kind = bubble_kind(self.status.state);
             self.stage.say(&line, Duration::from_millis(dur), kind, false, now);
         }
+        if speak {
+            self.voice_say_for_state(self.status.state, said.as_deref());
+        }
+    }
+
+    /// 状态 → 播一条语音。带专属台词的内置包：台词与片段在包清单里显式成对，说到
+    /// 哪句就播它自己的那段（不查关联表、不随机）。其余情况先查这句台词的显式关联
+    /// （config `voiceLineBindings`，设置页里逐句指定）：关联命中且片段在合并池里就
+    /// 精确播它；没关联 / 失配（改了台词、片段被删或停用）→ **合并池**（内置 ∪ 当前
+    /// 声音包，停用的内置不算）随机抽一条（不与上一条重复）；池空 / 关闭 / 挂起 → 静音。
+    fn voice_say_for_state(&mut self, state: WorkState, said: Option<&str>) {
+        let v = &self.store.config().voice;
+        if !v.enabled || self.voice_mute.load(Ordering::Relaxed) {
+            return;
+        }
+        let dirs = self.voice_dirs(&v.pack);
+        // 带专属台词的内置包：显式成对（said → clip_file_name(said)），停用片段不播
+        if let Some(def) = voice::active_builtin_pack(&dirs) {
+            let Some(said) = said else { return };
+            let Some(path) = voice::builtin_clip_for(&dirs, state.as_str(), said, &def) else {
+                return;
+            };
+            let file = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            let disabled = self.store.config().disabled_defaults.clips_of(state.as_str());
+            if disabled.iter().any(|d| d == &file) {
+                return;
+            }
+            self.last_voice_clip
+                .insert(state.as_str().to_string(), file);
+            self.voice.say_path(
+                path,
+                SayOpts {
+                    volume: v.volume,
+                    min_interval_ms: v.min_interval_ms,
+                },
+            );
+            return;
+        }
+        let pool = voice::merged_pool(
+            &dirs,
+            state.as_str(),
+            self.store.config().disabled_defaults.clips_of(state.as_str()),
+        );
+        let clip_names: Vec<String> = pool.iter().map(|c| c.file.clone()).collect();
+        let binding = said.and_then(|line| {
+            self.store
+                .config()
+                .voice_line_bindings
+                .get(state.as_str())
+                .and_then(|m| m.get(line))
+        });
+        let Some(picked) = voice::choose_clip(
+            &clip_names,
+            binding,
+            self.last_voice_clip.get(state.as_str()).map(String::as_str),
+            &mut self.rng,
+        ) else {
+            return;
+        };
+        self.last_voice_clip
+            .insert(state.as_str().to_string(), picked.clone());
+        let clip = pool.iter().find(|c| c.file == picked).expect("pick 出自池内");
+        self.voice.say_path(
+            dirs.clip_path_for(state.as_str(), clip),
+            SayOpts {
+                volume: v.volume,
+                min_interval_ms: v.min_interval_ms,
+            },
+        );
+    }
+
+    /// 语音目录三元组（内置包 + 当前用户声音包名）。
+    fn voice_dirs(&self, pack: &str) -> VoiceDirs {
+        VoiceDirs {
+            user_data: self.user_data.clone(),
+            builtin: self.root_dir.join("assets").join("voice"),
+            active_pack: pack.to_string(),
+        }
+    }
+
+    /// 配置里的声音包指向不存在的东西（内置包没随包发出来 / 用户包目录被手动删了）时
+    /// 告警一次：运行期已经回落（内置 → 默认内置，用户包 → 只用内置语音），但用户该知道
+    /// 自己选的包为什么没声音。同一个包名只提醒一次，不然每次保存设置都刷一条。
+    fn warn_dangling_voice_pack(&mut self, pack: &str) {
+        let name = pack.trim().to_string();
+        if self.voice_pack_warned.as_ref() == Some(&name) {
+            return;
+        }
+        let dirs = self.voice_dirs(&name);
+        if !voice::pack_available(&dirs, &name) {
+            let fallback = if zcode_pet_core::voice_pack::parse_builtin_pack_value(&name).is_some() {
+                "默认内置声音"
+            } else {
+                "内置语音"
+            };
+            crate::services::log::warn(&format!(
+                "[zcode-pet] 配置里的声音包「{name}」不存在，已回落{fallback}（设置页「声音包」可重新选择）"
+            ));
+        }
+        self.voice_pack_warned = Some(name);
+    }
+
+    /// 语音清单（设置页「语音播报」分区）：当前包 7 个类型池 + 已装声音包。
+    fn voice_inventory_for(&self, cfg: &PetConfig) -> VoiceInventory {
+        voice::inventory(&self.voice_dirs(&cfg.voice.pack))
+    }
+
+    fn refresh_voice_inventory(&mut self) {
+        let cfg = self.store.config().clone();
+        let inv = self.voice_inventory_for(&cfg);
+        self.settings.lock().unwrap().refresh_voice_inventory(inv);
+    }
+
+    /// 整段替换语义：声音包切换/导入/删除要写**完整** voice 段（只写 pack 会因缺字段被拒）。
+    fn voice_patch_with_pack(&self, pack: &str) -> serde_json::Map<String, Value> {
+        let mut voice_value = match serde_json::to_value(&self.store.config().voice) {
+            Ok(Value::Object(m)) => m,
+            _ => serde_json::Map::new(),
+        };
+        voice_value.insert("pack".into(), Value::String(pack.to_string()));
+        let mut patch = serde_json::Map::new();
+        patch.insert("voice".into(), Value::Object(voice_value));
+        patch
     }
 
     fn report_status(&self) {
@@ -595,7 +794,10 @@ impl PetApp {
             let once = matches!(self.status.state, WorkState::Done | WorkState::Error);
             self.stage.play(&state_anim, once, now);
         }
-        self.say_status_bubble(now);
+        // 状态切换：气泡必换，语音只在里程碑出声——忙碌档内部（思考/干活/整理结果）的
+        // 互切是逐工具发生的，每次都开口长任务能播几十条
+        let speak = is_voice_milestone(prev, self.status.state);
+        self.say_status_bubble_opts(now, speak);
 
         // 等待批准 / 出错：额外 Q 弹一下强调
         if self.status.state == WorkState::Waiting {
@@ -754,7 +956,12 @@ impl PetApp {
     /// 配置生效统一出口（原 main/index.ts 的 pushConfig）：重扫素材 → 推给舞台热应用 →
     /// 刷新托盘。设置保存/恢复默认/素材操作/托盘重载都走这里。
     fn apply_config(&mut self, cfg: PetConfig, now: Instant) {
-        self.texts = texts_map(&cfg);
+        self.texts = texts_for(&cfg, &self.root_dir);
+        // 声音包换了：「上一条」按文件名记，新包里的同名片段不该被当成刚播过
+        if cfg.voice.pack != self.stage.cfg.voice.pack {
+            self.last_voice_clip.clear();
+        }
+        self.warn_dangling_voice_pack(&cfg.voice.pack);
         // 字体段变了才重建字体表（普通保存不重置字形图集）
         let fonts_changed = cfg.fonts != self.stage.cfg.fonts;
         self.stage.apply_config(cfg.clone());
@@ -815,8 +1022,10 @@ impl PetApp {
         }
         let cfg = self.store.config().clone();
         let inventory = self.settings_inventory_for(&cfg);
+        let voice_inv = self.voice_inventory_for(&cfg);
         let mut st = self.settings.lock().unwrap();
         st.open(&cfg, inventory);
+        st.refresh_voice_inventory(voice_inv);
         if let Some(p) = pane {
             st.pane = p;
         }
@@ -879,9 +1088,11 @@ impl PetApp {
                 Some(cfg) => {
                     self.apply_config(cfg.clone(), now);
                     let inventory = self.settings_inventory_for(&cfg);
+                    let voice_inv = self.voice_inventory_for(&cfg);
                     let mut st = self.settings.lock().unwrap();
                     st.fill_from_config(&cfg);
                     st.refresh_inventory(inventory);
+                    st.refresh_voice_inventory(voice_inv);
                     st.set_status("已保存，桌宠即时生效", StatusKind::Ok);
                 }
                 None => self.settings.lock().unwrap().set_status(
@@ -893,9 +1104,11 @@ impl PetApp {
                 let cfg = self.store.reset().clone();
                 self.apply_config(cfg.clone(), now);
                 let inventory = self.settings_inventory_for(&cfg);
+                let voice_inv = self.voice_inventory_for(&cfg);
                 let mut st = self.settings.lock().unwrap();
                 st.fill_from_config(&cfg);
                 st.refresh_inventory(inventory);
+                st.refresh_voice_inventory(voice_inv);
                 st.set_status("已恢复默认", StatusKind::Ok);
             }
             SettingsOp::Reveal => {
@@ -904,6 +1117,261 @@ impl PetApp {
                     platform::reveal_in_explorer(&file);
                 } else if let Some(dir) = file.parent() {
                     platform::open_folder(dir);
+                }
+            }
+            SettingsOp::VoicePreview => {
+                // 「随便听一句」：全部状态合并池（内置 ∪ 当前包）里随机抽一条（无视开关与最小间隔）
+                let v = &self.store.config().voice;
+                let dirs = self.voice_dirs(&v.pack);
+                let disabled_all = &self.store.config().disabled_defaults.clips;
+                let all: Vec<PathBuf> = WORK_STATES
+                    .iter()
+                    .flat_map(|w| {
+                        let disabled = disabled_all
+                            .get(w.as_str())
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        voice::merged_pool(&dirs, w.as_str(), disabled)
+                            .into_iter()
+                            .map(|c| dirs.clip_path_for(w.as_str(), &c))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                if all.is_empty() {
+                    self.settings.lock().unwrap().set_status("还没有任何语音", StatusKind::Err);
+                    return;
+                }
+                let idx = (self.rng.next_f64() * all.len() as f64).floor() as usize;
+                self.voice
+                    .preview_path(all[idx.min(all.len() - 1)].clone(), v.volume);
+                self.settings.lock().unwrap().set_status("试听播放中…", StatusKind::Ok);
+            }
+            SettingsOp::VoiceApplyPack(name) => {
+                let dirs = self.voice_dirs(&name);
+                if !voice::pack_available(&dirs, &name) {
+                    self.settings.lock().unwrap().set_status(
+                        &format!("声音包不存在：{name}（先「导入声音包」或「新建声音包」）"),
+                        StatusKind::Err,
+                    );
+                    return;
+                }
+                if self.store.save(&self.voice_patch_with_pack(&name)).is_none() {
+                    self.settings.lock().unwrap().set_status("写入配置失败", StatusKind::Err);
+                    return;
+                }
+                let cfg = self.store.config().clone();
+                self.apply_config(cfg, now);
+                self.refresh_voice_inventory();
+                let msg = if name.is_empty() || name.trim().starts_with("builtin:") {
+                    format!(
+                        "已切换到内置声音「{}」",
+                        voice::pack_display_name(&dirs, &name)
+                    )
+                } else {
+                    format!("已切换到声音包「{name}」")
+                };
+                self.settings.lock().unwrap().set_status(&msg, StatusKind::Ok);
+            }
+            SettingsOp::VoiceImportPack => {
+                // 原生文件对话框是阻塞模态：暂停看门狗预期（与素材导入同口径）
+                platform::set_ui_expect_frames(false);
+                let picked = rfd::FileDialog::new()
+                    .set_title("选择声音包文件夹（按类型子文件夹放 mp3，导入后自动启用）")
+                    .pick_folder();
+                let Some(dir) = picked else {
+                    self.settings.lock().unwrap().set_status("已取消", StatusKind::None);
+                    return;
+                };
+                let dirs = self.voice_dirs("");
+                match voice::import_pack(&dirs, &dir) {
+                    Ok(r) => {
+                        if self.store.save(&self.voice_patch_with_pack(&r.name)).is_none() {
+                            self.refresh_voice_inventory();
+                            self.settings.lock().unwrap().set_status(
+                                "声音包已拷入，但写入配置失败（可在「当前声音」手动选择）",
+                                StatusKind::Err,
+                            );
+                            return;
+                        }
+                        let cfg = self.store.config().clone();
+                        self.apply_config(cfg, now);
+                        self.refresh_voice_inventory();
+                        // 同名合并 / 有拷贝失败都要点名：不能让用户以为全是新包、全进来了
+                        let mut msg = format!(
+                            "已{}「{}」（{} 条语音）",
+                            if r.merged { "合并到已有声音包" } else { "导入并启用声音包" },
+                            r.name,
+                            r.imported
+                        );
+                        if r.failed > 0 {
+                            msg.push_str(&format!("，另有 {} 条拷贝失败（文件被占用？）", r.failed));
+                        }
+                        self.settings.lock().unwrap().set_status(&msg, StatusKind::Ok);
+                    }
+                    Err(e) => self.settings.lock().unwrap().set_status(&e, StatusKind::Err),
+                }
+            }
+            SettingsOp::VoiceCreatePack { name } => {
+                let trimmed = name.trim().to_string();
+                if let Err(e) = voice::create_pack(&self.voice_dirs(""), &trimmed) {
+                    self.settings.lock().unwrap().set_status(&e, StatusKind::Err);
+                    return;
+                }
+                if self.store.save(&self.voice_patch_with_pack(&trimmed)).is_none() {
+                    self.refresh_voice_inventory();
+                    self.settings.lock().unwrap().set_status(
+                        "声音包已创建，但写入配置失败（可在「当前声音」手动选择）",
+                        StatusKind::Err,
+                    );
+                    return;
+                }
+                let cfg = self.store.config().clone();
+                self.apply_config(cfg, now);
+                self.refresh_voice_inventory();
+                self.settings.lock().unwrap().set_status(
+                    &format!("已创建并启用声音包「{trimmed}」，往下面各类型里「添加语音」吧"),
+                    StatusKind::Ok,
+                );
+            }
+            SettingsOp::VoiceDeletePack { name } => {
+                let dirs = self.voice_dirs("");
+                if !voice::delete_pack(&dirs, &name) {
+                    self.settings.lock().unwrap().set_status(
+                        "删除失败：声音包不存在，或包里有文件被占用",
+                        StatusKind::Err,
+                    );
+                    return;
+                }
+                if self.store.config().voice.pack.trim() == name
+                    && self.store.save(&self.voice_patch_with_pack("")).is_some()
+                {
+                    let cfg = self.store.config().clone();
+                    self.apply_config(cfg, now);
+                }
+                self.refresh_voice_inventory();
+                self.settings
+                    .lock()
+                    .unwrap()
+                    .set_status(&format!("已删除声音包「{name}」"), StatusKind::Ok);
+            }
+            SettingsOp::VoiceAddClipForLine { ty, line } => {
+                // 原生文件对话框是阻塞模态：暂停看门狗预期（与素材导入同口径）
+                platform::set_ui_expect_frames(false);
+                let picked = rfd::FileDialog::new()
+                    .set_title("给这句台词选一条语音（mp3）")
+                    .add_filter("语音片段", &["mp3"])
+                    .pick_file();
+                let Some(src) = picked else {
+                    self.settings.lock().unwrap().set_status("已取消", StatusKind::None);
+                    return;
+                };
+                // 拷进包里的名字就是关联要记的名字（扩展名归一小写 .mp3，同名覆盖）；
+                // 不是 mp3 直接拒——以前会把 .wav 也记成一个并不存在的 .mp3 关联
+                let Some(clip) = src.file_name().and_then(voice::mp3_dest_name) else {
+                    self.settings
+                        .lock()
+                        .unwrap()
+                        .set_status("只能添加 mp3 格式的语音", StatusKind::Err);
+                    return;
+                };
+                let dirs = self.voice_dirs(&self.store.config().voice.pack);
+                match voice::add_clips(&dirs, &ty, &[src]) {
+                    Ok(r) if r.imported > 0 => {
+                        self.refresh_voice_inventory();
+                        let st = &mut *self.settings.lock().unwrap();
+                        st.bind_voice_line(&ty, &line, &clip);
+                        st.set_status("已拷入语音并记下关联；点底部「保存」后生效", StatusKind::Ok);
+                    }
+                    Ok(_) => self.settings.lock().unwrap().set_status(
+                        "语音没拷进去（文件被占用？），换一个再试",
+                        StatusKind::Err,
+                    ),
+                    Err(e) => self.settings.lock().unwrap().set_status(&e, StatusKind::Err),
+                }
+            }
+            SettingsOp::VoicePreviewClip { ty, file, builtin } => {
+                let v = &self.store.config().voice;
+                let dirs = self.voice_dirs(&v.pack);
+                let clip_of = |b: bool| voice::PoolClip { file: file.clone(), builtin: b };
+                // 列表条目标了来源，这里按来源解析；反向路径兜底（同名片段两处都有时
+                // 用户想听的可能是另一份）
+                let path = dirs.clip_path_for(&ty, &clip_of(builtin));
+                let path = if path.is_file() {
+                    Some(path)
+                } else {
+                    let alt = dirs.clip_path_for(&ty, &clip_of(!builtin));
+                    alt.is_file().then_some(alt)
+                };
+                match path {
+                    Some(path) => {
+                        self.voice.preview_path(path, v.volume);
+                        self.settings
+                            .lock()
+                            .unwrap()
+                            .set_status("试听播放中…（无声请检查系统音量）", StatusKind::Ok);
+                    }
+                    None => {
+                        self.settings
+                            .lock()
+                            .unwrap()
+                            .set_status("这条语音不存在了", StatusKind::Err);
+                    }
+                }
+            }
+            SettingsOp::VoiceDeleteClip { ty, file, .. } => {
+                let dirs = self.voice_dirs(&self.store.config().voice.pack);
+                match voice::delete_clip(&dirs, &ty, &file) {
+                    Ok(true) => {
+                        // 指向被删片段的关联要不要解除：合并池里用户同名片段优先，删掉用户那份
+                        // 后内置的同名片段会「浮现」，关联照样命中——只有这个文件名彻底不在池
+                        // 里了才解除（草稿镜像随下次保存落盘 + 已保存配置立即）
+                        let disabled = self
+                            .store
+                            .config()
+                            .disabled_defaults
+                            .clips_of(&ty)
+                            .to_vec();
+                        let gone = !voice::merged_pool(&dirs, &ty, &disabled)
+                            .iter()
+                            .any(|c| c.file == file);
+                        let pruned_draft = gone
+                            && self
+                                .settings
+                                .lock()
+                                .unwrap()
+                                .unbind_clip_references(&ty, &file);
+                        if gone {
+                            let mut map = self.store.config().voice_line_bindings.clone();
+                            if let Some(m) = map.get_mut(&ty) {
+                                m.retain(|_, v| v != &file);
+                                if m.is_empty() {
+                                    map.remove(&ty);
+                                }
+                            }
+                            let mut patch = serde_json::Map::new();
+                            if let Ok(v) = serde_json::to_value(&map) {
+                                patch.insert("voiceLineBindings".into(), v);
+                                let _ = self.store.save(&patch);
+                            }
+                        }
+                        self.refresh_voice_inventory();
+                        self.settings.lock().unwrap().set_status(
+                            if pruned_draft {
+                                "已删除，指向它的台词关联也一并解除"
+                            } else if gone {
+                                "已删除"
+                            } else {
+                                "已删除；同名的内置语音还在，原来指向它的关联继续有效"
+                            },
+                            StatusKind::Ok,
+                        );
+                    }
+                    _ => {
+                        self.settings.lock().unwrap().set_status(
+                            "删除失败：文件不存在或正被播放占用（稍后再试）",
+                            StatusKind::Err,
+                        );
+                    }
                 }
             }
             SettingsOp::ApplyPack(name) => {
@@ -1195,6 +1663,12 @@ impl PetApp {
     /// 显示热插拔 / 设置 ops / 输入 / 舞台 / 渲染不在内（只属于完整帧）。
     /// `App::logic`（含最小化时 eframe 只跑逻辑拍的路径）与 `ui()` 都会调它。
     fn consume_light(&mut self, now: Instant) {
+        // 挂起静音位先对齐再消费事件：挂起（隐藏/锁屏/熄屏；设置窗开着不算）时不入队
+        // 新台词，语音线程播中也会据这位置截停尾音——与挂起门「隐藏 ≈0%」同一口径。
+        let window_visible = platform::window_visible() || !self.full_frame_done;
+        let settings_open = self.settings.lock().map(|s| s.open).unwrap_or(false);
+        let suspended = is_suspended(window_visible, platform::suspended_by_system(), settings_open);
+        self.voice_mute.store(suspended, Ordering::Relaxed);
         // 1) 桥事件
         let events: Vec<(ZCodeHookEvent, Value)> = self.event_rx.try_iter().collect();
         for (ev, payload) in events {

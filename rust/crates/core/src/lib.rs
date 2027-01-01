@@ -24,4 +24,5 @@ pub mod rng;
 pub mod token_speed;
 pub mod types;
 pub mod user_assets;
+pub mod voice_pack;
 pub mod zcode_state;
