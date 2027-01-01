@@ -4104,7 +4104,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "serde_json",
  "zcode-pet-core",
@@ -4135,7 +4135,7 @@ dependencies = [
 
 [[package]]
 name = "zcode-pet"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "eframe",
  "egui",
@@ -4157,7 +4157,7 @@ dependencies = [
 
 [[package]]
 name = "zcode-pet-core"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -4165,11 +4165,11 @@ dependencies = [
 
 [[package]]
 name = "zcode-pet-hook"
-version = "0.3.7"
+version = "0.3.8"
 
 [[package]]
 name = "zcode-pet-poc"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "eframe",
  "image-webp",

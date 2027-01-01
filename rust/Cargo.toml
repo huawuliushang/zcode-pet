@@ -10,7 +10,7 @@ members = ["crates/hook", "crates/core", "crates/poc", "crates/pet", "crates/xta
 
 [workspace.package]
 edition = "2024"
-version = "0.3.7"
+version = "0.3.8"
 license = "MIT"
 
 # hook 与桌宠 exe 都按「小而快」收敛：体积优先于编译速度。
