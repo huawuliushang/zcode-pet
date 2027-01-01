@@ -403,9 +403,6 @@ pub struct VoicePackInfo {
 pub struct BuiltinPackInfo {
     pub id: String,
     pub name: String,
-    /// 下拉里的小字风格标签（如「夹子音」「东北大姑娘」；可空）。
-    pub tag: String,
-    pub desc: String,
     /// 包内 mp3 总数（所有类型子目录求和，应等于 7 档台词总数）。
     pub count: usize,
 }
@@ -421,7 +418,6 @@ impl BuiltinPackInfo {
 #[derive(Debug, Clone)]
 pub struct ActiveBuiltinPack {
     pub name: String,
-    pub desc: String,
     /// 7 档台词（下标 = WORK_STATES 顺序），与包内片段一一对应（clip_file_name）。
     pub texts: [Vec<String>; 7],
 }
@@ -460,8 +456,6 @@ pub fn inventory(dirs: &VoiceDirs) -> VoiceInventory {
         .map(|d| BuiltinPackInfo {
             id: d.id.clone(),
             name: d.name.clone(),
-            tag: d.tag.clone(),
-            desc: d.desc.clone(),
             count: count_mp3_recursive(&dirs.builtin.join(&d.id)),
         })
         .collect();
@@ -471,7 +465,6 @@ pub fn inventory(dirs: &VoiceDirs) -> VoiceInventory {
         .and_then(|id| defs.iter().find(|d| d.id == id))
         .map(|d| ActiveBuiltinPack {
             name: d.name.clone(),
-            desc: d.desc.clone(),
             texts: std::array::from_fn(|i| d.texts_of(WORK_STATES[i].as_str()).to_vec()),
         });
     let pools = WORK_STATES
@@ -932,14 +925,14 @@ mod tests {
         for w in WORK_STATES {
             texts.insert(
                 w.as_str().into(),
-                serde_json::json!([format!("夹子包 {} 台词", w.as_str())]),
+                serde_json::json!([format!("测试包 {} 台词", w.as_str())]),
             );
         }
         let packs = serde_json::json!({
-            "packs": [{ "id": "clip", "name": "高糖", "tag": "夹子音", "desc": "测试包", "texts": texts }]
+            "packs": [{ "id": "clip", "name": "高糖", "texts": texts }]
         });
         fs::write(d.builtin.join("packs.json"), packs.to_string()).unwrap();
-        touch(&d.builtin.join("clip/done/夹子包 done 台词.mp3"));
+        touch(&d.builtin.join("clip/done/测试包 done 台词.mp3"));
 
         // 默认内置：池 = default 目录；内置包列表可见但当前不是它
         let inv = inventory(&d);
@@ -947,7 +940,6 @@ mod tests {
         assert_eq!(inv.builtin_packs.len(), 1);
         assert_eq!(inv.builtin_packs[0].id, "clip");
         assert_eq!(inv.builtin_packs[0].name, "高糖");
-        assert_eq!(inv.builtin_packs[0].tag, "夹子音");
         assert_eq!(inv.builtin_packs[0].count, 1);
         assert_eq!(inv.builtin_packs[0].value(), "builtin:clip");
         let done = inv.pools.iter().find(|p| p.ty == "done").unwrap();
@@ -964,16 +956,16 @@ mod tests {
         assert!(!inv2.editable);
         let ab = inv2.active_builtin.expect("应识别为内置包");
         assert_eq!(ab.name, "高糖");
-        assert_eq!(ab.texts[6], vec!["夹子包 done 台词".to_string()]);
+        assert_eq!(ab.texts[6], vec!["测试包 done 台词".to_string()]);
         let done2 = inv2.pools.iter().find(|p| p.ty == "done").unwrap();
-        assert_eq!(done2.clips, vec![PoolClip { file: "夹子包 done 台词.mp3".into(), builtin: true }]);
+        assert_eq!(done2.clips, vec![PoolClip { file: "测试包 done 台词.mp3".into(), builtin: true }]);
         assert_eq!(
             d.clip_path_for("done", &done2.clips[0]),
-            d.builtin.join("clip/done/夹子包 done 台词.mp3")
+            d.builtin.join("clip/done/测试包 done 台词.mp3")
         );
         // 台词 → 片段显式成对；不在包台词里的句子不配语音
         let defs = load_builtin_packs(&d);
-        assert!(builtin_clip_for(&d, "done", "夹子包 done 台词", &defs[0]).is_some());
+        assert!(builtin_clip_for(&d, "done", "测试包 done 台词", &defs[0]).is_some());
         assert!(builtin_clip_for(&d, "done", "不在包里的句子", &defs[0]).is_none());
         let _ = fs::remove_dir_all(&base);
     }

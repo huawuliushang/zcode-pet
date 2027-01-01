@@ -171,7 +171,7 @@ impl Default for FontsConfig {
 /// 语音段：按状态类型组织的语音池播报（预合成 assets/voice/ 随包分发，运行期零 TTS）。
 /// 目录模型：assets/voice/<内置包 id>/<状态类型>/*.mp3（内置包，id 见 packs.json）、
 /// <userData>/voices/<包名>/<状态类型>/*.mp3（用户包）；类型 = WORK_STATES 的 as_str。
-/// 选中带专属台词的内置包（packs.json，如高糖 夹子音 / 加辣 东北大姑娘）时整套换台词 + 语音；
+/// 选中带专属台词的内置包（packs.json，如高糖 / 加辣）时整套换台词 + 语音；
 /// 默认内置包 / 用户包仍是语音与台词文案**完全解耦**（靠 voiceLineBindings 显式关联）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VoiceConfig {

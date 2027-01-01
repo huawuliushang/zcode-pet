@@ -62,11 +62,6 @@ pub fn builtin_pack_value(id: &str) -> String {
 pub struct BuiltinPackDef {
     pub id: String,
     pub name: String,
-    /// 下拉里的小字风格标签（如「夹子音」「东北大姑娘」；可空）。
-    #[serde(default)]
-    pub tag: String,
-    #[serde(default)]
-    pub desc: String,
     /// 状态名 → 台词列表（7 档齐全，顺序即展示顺序；文件名按 [`clip_file_name`]）。
     pub texts: BTreeMap<String, Vec<String>>,
 }
@@ -151,8 +146,6 @@ mod tests {
         let mk = |id: &str| BuiltinPackDef {
             id: id.into(),
             name: "测试包".into(),
-            tag: String::new(),
-            desc: String::new(),
             texts: WORK_STATES
                 .iter()
                 .map(|w| (w.as_str().to_string(), vec![format!("{} 的台词", w.as_str())]))

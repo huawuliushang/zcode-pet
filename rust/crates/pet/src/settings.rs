@@ -1641,7 +1641,7 @@ fn draw_texts_voice(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: 
                 .width(220.0)
                 .show_ui(ui, |ui| {
                     let default_label = format!(
-                        "内置 · {DEFAULT_PACK_NAME}（默认 · {} 条）",
+                        "内置 · {DEFAULT_PACK_NAME}（{} 条）",
                         state.voice_inventory.default_count
                     );
                     if ui.selectable_label(current.is_empty(), default_label).clicked() {
@@ -1649,12 +1649,7 @@ fn draw_texts_voice(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: 
                     }
                     for b in &builtin_packs {
                         let val = b.value();
-                        let tag = b.tag.trim();
-                        let label = if tag.is_empty() {
-                            format!("内置 · {}（{} 条）", b.name, b.count)
-                        } else {
-                            format!("内置 · {}（{} · {} 条）", b.name, tag, b.count)
-                        };
+                        let label = format!("内置 · {}（{} 条）", b.name, b.count);
                         if ui.selectable_label(current == val, label).clicked() {
                             next = Some(val);
                         }
@@ -1717,7 +1712,7 @@ fn draw_texts_voice(ui: &mut egui::Ui, state: &mut SettingsWindow, allow_dirty: 
                 }
             }
         });
-        hint(ui, "内置 · 微甜 是默认女声；内置 · 高糖（夹子音）、内置 · 加辣（东北大姑娘）各自带一套专属台词，选中就整套换台词和语音；自己的声音包按状态分文件夹放语音，包里的语音会加到默认内置语音后面一起参与随机，删掉包就移除这些语音。内置语音不可删，只能停用（见下面语音池）。");
+        hint(ui, "内置 · 微甜、高糖、加辣 是随插件自带的三套声音；高糖和加辣各自带一套专属台词，选中就整套换台词和语音；自己的声音包按状态分文件夹放语音，包里的语音会加到内置语音后面一起参与随机，删掉包就移除这些语音。内置语音不可删，只能停用（见下面语音池）。");
     });
     ui.add_space(10.0);
 
@@ -2249,15 +2244,11 @@ fn draw_state_list(ui: &mut egui::Ui, state: &mut SettingsWindow, left_w: f32, l
 fn draw_builtin_pack_texts(ui: &mut egui::Ui, state: &mut SettingsWindow, pack: &ActiveBuiltinPack) {
     section(ui, |ui| {
         heading(ui, &format!("💬 内置 · {}的自带台词", pack.name));
-        let intro = if pack.desc.trim().is_empty() {
-            format!("「{}」这套内置声音自带专属台词和语音", pack.name)
-        } else {
-            pack.desc.trim().to_string()
-        };
         hint(
             ui,
             &format!(
-                "{intro}。台词与语音固定成对（只读）。想自己写台词、换语音或停用某句，请先在上方切回「内置 · {DEFAULT_PACK_NAME}」或选一个自己的声音包。"
+                "「{}」这套内置声音自带专属台词和语音。台词与语音固定成对（只读）。想自己写台词、换语音或停用某句，请先在上方切回「内置 · {DEFAULT_PACK_NAME}」或选一个自己的声音包。",
+                pack.name
             ),
         );
         ui.add_space(6.0);

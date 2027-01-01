@@ -8,7 +8,7 @@
 //! 内置包分两类：
 //!   - `default`（默认内置「微甜」）：台词稿 = assets/config.default.jsonc 的
 //!     workStatusTexts（模板占位行 `{tool}` 等跳过不合成）。
-//!   - 其他内置包（`clip` 高糖 夹子音 / `dongbei` 加辣 东北大姑娘）：台词稿 = assets/voice/packs.json
+//!   - 其他内置包（`clip` 高糖 / `dongbei` 加辣）：台词稿 = assets/voice/packs.json
 //!     ——自带一套专属台词，运行期按同一份清单显式成对播放（说到哪句播哪句）；
 //!     这里补上每包的合成配方。
 //!
@@ -53,14 +53,14 @@ const DEFAULT_RECIPE: PackRecipe = PackRecipe {
 fn recipe_for(id: &str) -> Option<PackRecipe> {
     match id {
         DEFAULT_PACK_ID => Some(DEFAULT_RECIPE),
-        // 高糖（夹子音）：2026-12-31 试听定版（与默认包同一音色，音调再拉高）
+        // 高糖：2026-12-31 试听定版（与默认包同一音色，音调再拉高）
         "clip" => Some(PackRecipe {
             id: "clip",
             voice: "zh-CN-XiaoyiNeural",
             pitch: "+40Hz",
             rate: "-6%",
         }),
-        // 加辣（东北大姑娘）：2026-12-31 试听定版 B（辽宁小北 + 语速 +12% / 音高 +6Hz）
+        // 加辣：2026-12-31 试听定版 B（辽宁小北 + 语速 +12% / 音高 +6Hz）
         "dongbei" => Some(PackRecipe {
             id: "dongbei",
             voice: "zh-CN-liaoning-XiaobeiNeural",
