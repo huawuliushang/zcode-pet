@@ -24,6 +24,7 @@ mod clean_cache;
 mod install;
 mod perf;
 mod port_glm;
+mod release_notes;
 mod util;
 mod verify;
 mod voice_pack;
@@ -49,7 +50,10 @@ fn print_help() {
                                        按秒采样桌宠/ffmpeg 的 CPU/内存并汇总\n\
            voice-pack [--force]        内置语音包批量生成（edge-tts → assets/voice/<包>/；\n\
                                        配方锁在 voice_pack.rs，改后需 --force 重生成；\n\
-                                       包随仓库提交，CI 不需要 Python）"
+                                               包随仓库提交，CI 不需要 Python）\n\
+           release-notes <tag> [--out <文件>]
+                                       截出 CHANGELOG.md 里该版本的更新日志（CI 发 Release 用；
+                                       本地跑可预览 Release 页面）"
     );
 }
 
@@ -68,6 +72,7 @@ fn main() {
         Some("port-glm") => port_glm::run(args.get(1).map(String::as_str)),
         Some("perf") => perf::run(&args[1..]),
         Some("voice-pack") => voice_pack::run(&args[1..]),
+        Some("release-notes") => release_notes::run(&args[1..]),
         Some("--help" | "-h" | "help") | None => {
             print_help();
             0
