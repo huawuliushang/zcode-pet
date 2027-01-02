@@ -7,7 +7,7 @@
 一只住在 Windows 桌面上的 GLM 女仆，盯着你的 ZCode 干活：你提问她托腮想，调工具她埋头点按，
 要权限批准她举手（气泡变橙），失败垂头、收工蹦跳；ZCode 没开时她自己溜达、打盹、被拖来甩去。
 
-🎥 **[宣传视频：33 秒认识 zcode-pet（B 站）](https://www.bilibili.com/video/BV1DZ2rzqEyZ/)**
+🎥 **[详细介绍视频：4 分钟认识 zcode-pet（B 站）](https://www.bilibili.com/video/BV1bQmuzLEvm/)**
 
 > **AI 开发项目**：本项目的代码、文档与发布流程由 AI 编程助手辅助开发完成。
 
